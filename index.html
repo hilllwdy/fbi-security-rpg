@@ -1572,11 +1572,15 @@
         }
 
         function showToast(msg) {
+            let formattedMsg = String(msg ?? "");
+            if (formattedMsg.includes("schema cache")) {
+                formattedMsg += " — Rode o SQL de atualização no SQL Editor do Supabase para atualizar o Schema Cache.";
+            }
             const toast = document.getElementById("toast");
-            document.getElementById("toast-msg").textContent = msg;
+            document.getElementById("toast-msg").textContent = formattedMsg;
             toast.classList.remove("hidden");
             clearTimeout(window.__toastTimer);
-            window.__toastTimer = setTimeout(() => toast.classList.add("hidden"), 4500);
+            window.__toastTimer = setTimeout(() => toast.classList.add("hidden"), 5500);
         }
 
         function flashAutoSaveStatus(text = "AUTO-SAVE: SINCRONIZADO") {
@@ -1959,6 +1963,7 @@
                     username,
                     rank: isCreatorEmail ? "Promotora Federal & Comandante" : "Agente Especial",
                     assigned_roles: isCreatorEmail ? ["Promotora Federal", "Comandante Geral"] : ["Agente Especial"],
+                    custom_ranks: [],
                     division: isCreatorEmail ? "USDOJ / CID / HRT" : division,
                     secondary_divisions: isCreatorEmail ? ["USDOJ", "CID", "HRT"] : [division],
                     assigned_areas: isCreatorEmail ? ["Promotoria & Litígio Federal", "Operações Especiais"] : [],
@@ -3048,8 +3053,8 @@
             const newRank = input?.value.trim();
             if (!newRank) return;
 
-            const nextAssignedRoles = Array.from(new Set([...(target.assigned_roles || []), newRank]));
-            const nextCustomRanks = Array.from(new Set([...(target.custom_ranks || []), newRank]));
+            const nextAssignedRoles = Array.from(new Set([...(Array.isArray(target.assigned_roles) ? target.assigned_roles : []), newRank]));
+            const nextCustomRanks = Array.from(new Set([...(Array.isArray(target.custom_ranks) ? target.custom_ranks : []), newRank]));
             const rankSummary = nextAssignedRoles.join(" • ");
 
             const { error } = await sbClient
