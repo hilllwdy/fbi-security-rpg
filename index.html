@@ -4261,76 +4261,7 @@
         };
 
         // =====================================================================
-        // 11. CENTRAL DE NOTIFICAÇÕES (CENTRALIZADA NA TELA)
-        // =====================================================================
-        window.loadNotifications = async function() {
-            if (!currentUserProfile) return;
-            const { data } = await sbClient
-                .from("user_notifications")
-                .select("*")
-                .eq("user_id", currentUserProfile.id)
-                .order("created_at", { ascending: false })
-                .limit(30);
-
-            notificationsCache = data || [];
-            const unread = notificationsCache.filter(n => !n.is_read).length;
-            const badge = document.getElementById("notif-badge");
-            if (unread > 0) {
-                badge.textContent = String(unread);
-                badge.classList.remove("hidden");
-            } else {
-                badge.classList.add("hidden");
-            }
-
-            const listEl = document.getElementById("notifications-list");
-            if (!notificationsCache.length) {
-                listEl.innerHTML = `<p class="text-[11px] font-mono-tech text-slate-500 text-center py-4">Nenhuma notificação recebida.</p>`;
-                return;
-            }
-
-            listEl.innerHTML = notificationsCache.map(n => `
-                <button type="button" onclick="openNotificationItem('${escapeHtml(n.id)}', '${escapeHtml(n.link_tab || "dossiers")}')"
-                    class="w-full text-left p-2.5 rounded-xl border transition ${
-                        n.is_read
-                            ? "bg-slate-950/60 border-slate-800 text-slate-400"
-                            : "bg-blue-950/40 border-blue-500/50 text-white"
-                    }">
-                    <div class="flex items-center justify-between gap-2 mb-0.5">
-                        <span class="text-[11px] font-bold text-amber-300">${escapeHtml(n.title)}</span>
-                        ${!n.is_read ? `<span class="w-2 h-2 rounded-full bg-blue-400"></span>` : ""}
-                    </div>
-                    <p class="text-[11px] leading-snug">${escapeHtml(n.message)}</p>
-                </button>
-            `).join("");
-        };
-
-        window.toggleNotificationsDrawer = function() {
-            document.getElementById("notifications-drawer").classList.toggle("hidden");
-        };
-
-        window.openNotificationItem = async function(notifId, tab) {
-            await sbClient
-                .from("user_notifications")
-                .update({ is_read: true })
-                .eq("id", notifId);
-
-            document.getElementById("notifications-drawer").classList.add("hidden");
-            await loadNotifications();
-            await switchWorkspaceTab(tab === "comms" ? "chat" : tab);
-        };
-
-        window.markAllNotificationsRead = async function() {
-            await sbClient
-                .from("user_notifications")
-                .update({ is_read: true })
-                .eq("user_id", currentUserProfile.id)
-                .eq("is_read", false);
-
-            await loadNotifications();
-        };
-
-        // =====================================================================
-        // 12. SUPORTE & PAINEL DE COMANDO (MULTI-SELEÇÃO DE CARGOS/ÁREAS/DIVISÕES)
+        // 11. SUPORTE & CHAMADOS
         // =====================================================================
         window.handleCreateSupportTicket = async function(e) {
             e.preventDefault();
@@ -4343,7 +4274,7 @@
                 const body = document.getElementById("ticket-body").value.trim();
 
                 const { error } = await sbClient.from("support_tickets").insert({
-                    requester_id: currentUserProfile.id,
+                    created_by: currentUserProfile.id,
                     subject,
                     priority,
                     body,
@@ -4351,8 +4282,19 @@
                 });
 
                 if (error) {
-                    showToast(`Falha ao registrar protocolo: ${error.message}`);
+                    showToast(`Erro ao abrir chamado: ${error.message}`);
                     return;
+                }
+
+                const leaders = Array.from(allProfilesMap.values()).filter(p => (p.is_creator || p.is_division_director) && p.id !== currentUserProfile.id);
+                for (const l of leaders) {
+                    await sendUserNotification(
+                        l.id,
+                        "support",
+                        `Chamado de Suporte [${priority}]`,
+                        `@${currentUserProfile.username}: ${subject}`,
+                        "leader"
+                    );
                 }
 
                 document.getElementById("ticket-subject").value = "";
@@ -4365,39 +4307,35 @@
         };
 
         window.loadSupportTickets = async function() {
-            const container = document.getElementById("user-tickets-list");
-            if (!container) return;
-
-            const { data: tickets, error } = await sbClient
+            const { data: rows, error } = await sbClient
                 .from("support_tickets")
                 .select("*")
-                .eq("requester_id", currentUserProfile.id)
+                .eq("created_by", currentUserProfile.id)
                 .order("created_at", { ascending: false });
 
+            const listEl = document.getElementById("user-tickets-list");
             if (error) {
-                container.innerHTML = `<p class="text-xs font-mono-tech text-red-400">Erro: ${escapeHtml(error.message)}</p>`;
+                listEl.innerHTML = `<p class="text-xs font-mono-tech text-red-400">Erro: ${escapeHtml(error.message)}</p>`;
                 return;
             }
 
-            if (!tickets || !tickets.length) {
-                container.innerHTML = `<p class="text-xs font-mono-tech text-slate-500">Você ainda não abriu nenhum protocolo.</p>`;
+            if (!rows || !rows.length) {
+                listEl.innerHTML = `<p class="text-xs font-mono-tech text-slate-500">Você ainda não abriu nenhum chamado.</p>`;
                 return;
             }
 
-            container.innerHTML = tickets.map(t => `
-                <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-4 space-y-2">
+            listEl.innerHTML = rows.map(t => `
+                <div class="bg-slate-950/85 border border-slate-800 rounded-xl p-3.5 space-y-2">
                     <div class="flex items-center justify-between gap-2">
                         <span class="text-xs font-bold text-white">${escapeHtml(t.subject)}</span>
                         <span class="text-[10px] font-mono-tech px-2 py-0.5 rounded ${
-                            t.status === "RESPONDIDO"
-                                ? "bg-emerald-950 text-emerald-300 border border-emerald-700/50"
-                                : "bg-amber-950 text-amber-300 border border-amber-700/50"
-                        }">${escapeHtml(t.status)} • ${escapeHtml(t.priority)}</span>
+                            t.status === "RESPONDIDO" ? "bg-emerald-950 text-emerald-300 border border-emerald-700/50" : "bg-amber-950 text-amber-300 border border-amber-700/50"
+                        }">${escapeHtml(t.status)}</span>
                     </div>
                     <p class="text-xs text-slate-300 whitespace-pre-line">${escapeHtml(t.body)}</p>
                     ${t.admin_reply ? `
-                        <div class="bg-blue-950/40 border border-blue-500/40 rounded-lg p-3 text-xs text-blue-200">
-                            <span class="text-[10px] font-mono-tech uppercase text-amber-300 block mb-1">Resposta do Comando:</span>
+                        <div class="bg-blue-950/30 border border-blue-500/30 rounded-lg p-2.5 text-xs text-blue-200">
+                            <strong class="font-mono-tech text-[10px] uppercase block text-blue-400 mb-0.5">Resposta do Comando:</strong>
                             ${escapeHtml(t.admin_reply)}
                         </div>
                     ` : ""}
@@ -4405,186 +4343,174 @@
             `).join("");
         };
 
-        function renderMultiCheckboxGroup(groupPrefix, targetId, options, selectedValues, badgeColorClass) {
-            const selectedSet = new Set((selectedValues || []).map(v => String(v).trim()));
-            return `
-                <div class="flex flex-wrap gap-1.5">
-                    ${options.map((opt, idx) => {
-                        const checked = selectedSet.has(opt);
-                        const inputId = `${groupPrefix}-${targetId}-${idx}`;
-                        return `
-                            <label for="${escapeHtml(inputId)}" class="cursor-pointer inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] font-mono-tech transition ${
-                                checked
-                                    ? badgeColorClass
-                                    : "bg-slate-900/90 border-slate-700 text-slate-400 hover:text-white"
-                            }">
-                                <input type="checkbox" id="${escapeHtml(inputId)}" data-group="${escapeHtml(groupPrefix)}-${escapeHtml(targetId)}" value="${escapeHtml(opt)}" ${checked ? "checked" : ""} class="rounded bg-slate-950 border-slate-600">
-                                <span>${escapeHtml(opt)}</span>
-                            </label>
-                        `;
-                    }).join("")}
-                </div>
-            `;
-        }
-
+        // =====================================================================
+        // 12. PAINEL DE COMANDO & EDIÇÃO (LÍDERES + ADMIN SUPREMA)
+        // =====================================================================
         window.loadLeaderPanelData = async function() {
             if (!isLeaderOrSuprema()) return;
 
-            await loadAndApplySiteAppearance();
-
             const isSuprema = currentUserProfile.is_creator === true;
             document.getElementById("leader-panel-badge").textContent = isSuprema
-                ? "AUTORIDADE MÁXIMA • ADMINISTRADORA SUPREMA"
-                : "PAINEL DE LIDERANÇA & EDIÇÃO TÁTICA";
-            document.getElementById("suprema-audit-box").classList.toggle("hidden", !isSuprema);
+                ? "ADMINISTRADORA SUPREMA • PODER MÁXIMO"
+                : "LÍDER / DIRETOR DE DIVISÃO";
+            document.getElementById("leader-panel-title").textContent = isSuprema
+                ? "Centro de Comando Supremo, Múltiplos Cargos, Logo & Moderação"
+                : "Painel do Líder: Múltiplos Cargos, Áreas, Reputação & Chamados";
 
+            await loadAndApplySiteAppearance();
             const profiles = await refreshProfilesDirectory(true);
-            const agentsEl = document.getElementById("leader-agents-list");
+            const listEl = document.getElementById("leader-agents-list");
 
-            agentsEl.innerHTML = profiles.map(p => {
+            listEl.innerHTML = profiles.map(p => {
                 const isSelf = p.id === currentUserProfile.id;
-                const targetIsSuprema = p.is_creator === true;
-                const targetIsLeader = p.is_division_director === true;
+                const canEditTarget = isSuprema || isSelf || (!p.is_creator && !p.is_division_director);
                 const rep = p.reputation || { fbi: 10, prosecution: 10, judicial: 10 };
 
-                const canEditTarget = isSuprema || isSelf || (!targetIsSuprema && !targetIsLeader);
-                const canBanTarget = !isSelf && !targetIsSuprema && (isSuprema || !targetIsLeader);
-
-                const currentRoles = Array.from(new Set([
-                    ...(Array.isArray(p.assigned_roles) && p.assigned_roles.length
-                        ? p.assigned_roles
-                        : String(p.rank || "").split(/[•,]/).map(s => s.trim()).filter(Boolean)),
-                    ...(Array.isArray(p.custom_ranks) ? p.custom_ranks : [])
-                ]));
-
-                const allRoleOptions = Array.from(new Set([...AVAILABLE_ROLES, ...currentRoles]));
-
-                const currentDivs = Array.isArray(p.secondary_divisions) && p.secondary_divisions.length
+                const userRoles = Array.isArray(p.assigned_roles) && p.assigned_roles.length
+                    ? p.assigned_roles
+                    : [p.rank];
+                const userAreas = Array.isArray(p.assigned_areas) ? p.assigned_areas : [];
+                const userDivs = Array.isArray(p.secondary_divisions) && p.secondary_divisions.length
                     ? p.secondary_divisions
-                    : String(p.division || "").split("/").map(s => s.trim()).filter(Boolean);
-
-                const allDivOptions = Array.from(new Set([...AVAILABLE_DIVISIONS, ...currentDivs]));
-                const currentAreas = Array.isArray(p.assigned_areas) ? p.assigned_areas : [];
+                    : [p.division];
 
                 return `
-                    <div class="bg-slate-950/90 border ${p.banned ? "border-red-700/60" : (isSelf ? "border-amber-500/50" : "border-slate-800")} rounded-xl p-4 space-y-3">
-                        <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <div class="bg-slate-950/90 border ${p.banned ? "border-red-700/60 opacity-75" : (p.is_creator ? "border-amber-500/50" : "border-slate-800")} rounded-xl p-4 space-y-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
                             <div class="flex items-center gap-2.5">
-                                ${renderAvatarHtml(p, "w-10 h-10", "text-xs")}
+                                ${renderAvatarHtml(p, "w-9 h-9", "text-xs")}
                                 <div>
-                                    <p class="text-xs font-bold text-white">
-                                        ${escapeHtml(p.name)}
-                                        <span class="font-mono-tech text-blue-400">@${escapeHtml(p.username)}</span>
-                                        ${isSelf ? `<span class="text-[10px] font-mono-tech text-blue-300 ml-1">[VOCÊ]</span>` : ""}
-                                        ${targetIsSuprema ? `<span class="text-[10px] font-mono-tech text-amber-300 ml-1">[ADMIN SUPREMA]</span>` : ""}
-                                        ${!targetIsSuprema && targetIsLeader ? `<span class="text-[10px] font-mono-tech text-emerald-300 ml-1">[LÍDER]</span>` : ""}
-                                        ${p.banned ? `<span class="text-[10px] font-mono-tech text-red-400 ml-1">[REMOVIDO/BANIDO]</span>` : ""}
-                                    </p>
-                                    <p class="text-[10px] font-mono-tech text-slate-400">${escapeHtml(p.rank)} • ${escapeHtml(p.division)}</p>
+                                    <span class="text-xs font-bold text-white">${escapeHtml(p.name)}</span>
+                                    <span class="text-xs font-mono-tech text-blue-400"> @${escapeHtml(p.username)}</span>
+                                    ${p.is_creator ? `<span class="ml-1.5 text-[10px] font-mono-tech bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded">ADMIN SUPREMA</span>` : ""}
+                                    ${p.is_division_director && !p.is_creator ? `<span class="ml-1.5 text-[10px] font-mono-tech bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded">LÍDER</span>` : ""}
+                                    ${p.banned ? `<span class="ml-1.5 text-[10px] font-mono-tech bg-red-600 text-white px-1.5 py-0.5 rounded">BANIDO</span>` : ""}
+                                    <p class="text-[11px] font-mono-tech text-slate-400">${escapeHtml(p.rank)} • ${escapeHtml(p.division)}</p>
                                 </div>
                             </div>
                         </div>
 
-                        ${!canEditTarget ? `<p class="text-[10px] font-mono-tech text-slate-500">Credencial protegida neste nível de comando.</p>` : `
-                            <div class="space-y-2.5 pt-1 border-t border-slate-800/80">
+                        ${canEditTarget ? `
+                            <div class="space-y-2.5 bg-slate-900/70 p-3 rounded-xl border border-slate-800">
                                 <div>
-                                    <label class="block text-[10px] font-mono-tech text-amber-300 uppercase font-semibold mb-1">1. Patentes & Cargos (selecione ou inclua nova)</label>
-                                    ${renderMultiCheckboxGroup("chk-role", p.id, allRoleOptions, currentRoles, "bg-amber-950/60 border-amber-500/60 text-amber-200")}
-                                    <div class="flex gap-1.5 mt-1.5">
-                                        <input type="text" id="ldr-custom-rank-${escapeHtml(p.id)}" placeholder="Incluir nova patente neste perfil..."
-                                            class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-[11px] text-white">
-                                        <button type="button" onclick="quickIncludeRankInLeaderCard('${escapeHtml(p.id)}')"
-                                            class="px-2.5 py-1 rounded-lg bg-amber-600/30 hover:bg-amber-600/50 text-amber-200 border border-amber-500/40 text-[10px] font-mono-tech">
-                                            + PATENTE
-                                        </button>
+                                    <span class="text-[10px] font-mono-tech text-amber-300 uppercase font-bold block mb-1">Cargos / Patentes Atribuídas (Múltipla Escolha):</span>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px]">
+                                        ${AVAILABLE_ROLES.map(role => `
+                                            <label class="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                                                <input type="checkbox" class="role-cb-${escapeHtml(p.id)} rounded bg-slate-950 border-slate-700 text-amber-500"
+                                                    value="${escapeHtml(role)}" ${userRoles.includes(role) ? "checked" : ""}>
+                                                <span class="truncate">${escapeHtml(role)}</span>
+                                            </label>
+                                        `).join("")}
                                     </div>
-                                </div>
-
-                                <div>
-                                    <label class="block text-[10px] font-mono-tech text-blue-300 uppercase font-semibold mb-1">2. Divisões (selecione uma ou mais)</label>
-                                    ${renderMultiCheckboxGroup("chk-div", p.id, allDivOptions, currentDivs, "bg-blue-950/60 border-blue-500/60 text-blue-200")}
                                 </div>
 
                                 <div>
-                                    <label class="block text-[10px] font-mono-tech text-emerald-300 uppercase font-semibold mb-1">3. Áreas de Atuação (selecione uma ou mais)</label>
-                                    ${renderMultiCheckboxGroup("chk-area", p.id, AVAILABLE_AREAS, currentAreas, "bg-emerald-950/60 border-emerald-500/60 text-emerald-200")}
-                                </div>
-
-                                <div class="grid grid-cols-3 gap-2 pt-1">
-                                    <div>
-                                        <label class="block text-[9px] font-mono-tech text-blue-400">REP. FBI</label>
-                                        <input type="number" id="ldr-rep-fbi-${escapeHtml(p.id)}" value="${rep.fbi ?? 10}"
-                                            class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono-tech">
-                                    </div>
-                                    <div>
-                                        <label class="block text-[9px] font-mono-tech text-amber-400">REP. PROMOTORIA</label>
-                                        <input type="number" id="ldr-rep-pros-${escapeHtml(p.id)}" value="${rep.prosecution ?? 10}"
-                                            class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono-tech">
-                                    </div>
-                                    <div>
-                                        <label class="block text-[9px] font-mono-tech text-emerald-400">REP. JUDICIAL</label>
-                                        <input type="number" id="ldr-rep-jud-${escapeHtml(p.id)}" value="${rep.judicial ?? 10}"
-                                            class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white font-mono-tech">
+                                    <span class="text-[10px] font-mono-tech text-blue-300 uppercase font-bold block mb-1">Divisões Vinculadas (Múltipla Escolha):</span>
+                                    <div class="flex flex-wrap gap-2 text-[11px]">
+                                        ${AVAILABLE_DIVISIONS.map(div => `
+                                            <label class="flex items-center gap-1.5 text-slate-200 bg-slate-950 px-2 py-1 rounded border border-slate-800 cursor-pointer">
+                                                <input type="checkbox" class="div-cb-${escapeHtml(p.id)} rounded bg-slate-950 border-slate-700 text-blue-500"
+                                                    value="${escapeHtml(div)}" ${userDivs.includes(div) ? "checked" : ""}>
+                                                <span>${escapeHtml(div)}</span>
+                                            </label>
+                                        `).join("")}
                                     </div>
                                 </div>
 
-                                ${(isSuprema && !targetIsSuprema) ? `
-                                    <label class="flex items-center gap-2 text-[11px] font-mono-tech text-amber-300 pt-1">
-                                        <input type="checkbox" id="ldr-is-leader-${escapeHtml(p.id)}" ${targetIsLeader ? "checked" : ""}>
-                                        Conceder / Manter status de LÍDER (acesso ao Painel de Comando & Gestão ADM)
-                                    </label>
-                                ` : ""}
+                                <div>
+                                    <span class="text-[10px] font-mono-tech text-emerald-300 uppercase font-bold block mb-1">Áreas Operacionais:</span>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px]">
+                                        ${AVAILABLE_AREAS.map(area => `
+                                            <label class="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                                                <input type="checkbox" class="area-cb-${escapeHtml(p.id)} rounded bg-slate-950 border-slate-700 text-emerald-500"
+                                                    value="${escapeHtml(area)}" ${userAreas.includes(area) ? "checked" : ""}>
+                                                <span class="truncate">${escapeHtml(area)}</span>
+                                            </label>
+                                        `).join("")}
+                                    </div>
+                                </div>
+                            </div>
 
-                                <div class="flex flex-wrap gap-2 pt-1">
-                                    <button type="button" onclick="saveMemberCommandEdit('${escapeHtml(p.id)}')"
-                                        class="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-mono-tech font-semibold">
-                                        SALVAR CARGOS, ÁREAS & DIVISÕES
+                            <div class="grid grid-cols-3 gap-2">
+                                <div>
+                                    <label class="block text-[9px] font-mono-tech text-slate-400">REP. FBI</label>
+                                    <input type="number" id="rep-fbi-${escapeHtml(p.id)}" value="${rep.fbi ?? 10}"
+                                        class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white font-mono-tech">
+                                </div>
+                                <div>
+                                    <label class="block text-[9px] font-mono-tech text-slate-400">PROMOTORIA</label>
+                                    <input type="number" id="rep-pros-${escapeHtml(p.id)}" value="${rep.prosecution ?? 10}"
+                                        class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white font-mono-tech">
+                                </div>
+                                <div>
+                                    <label class="block text-[9px] font-mono-tech text-slate-400">JUDICIAL</label>
+                                    <input type="number" id="rep-jud-${escapeHtml(p.id)}" value="${rep.judicial ?? 10}"
+                                        class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white font-mono-tech">
+                                </div>
+                            </div>
+
+                            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <button type="button" onclick="saveLeaderAgentEdit('${escapeHtml(p.id)}')"
+                                        class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-mono-tech font-semibold">
+                                        SALVAR CARGOS, ÁREAS & REP.
                                     </button>
-                                    ${canBanTarget ? `
-                                        <button type="button" onclick="toggleMemberRemoval('${escapeHtml(p.id)}', ${!p.banned})"
-                                            class="px-3 py-1.5 rounded-lg ${p.banned ? "bg-emerald-700 hover:bg-emerald-600" : "bg-red-700 hover:bg-red-600"} text-white text-[11px] font-mono-tech">
-                                            ${p.banned ? "REINTEGRAR MEMBRO" : "REMOVER MEMBRO"}
+
+                                    ${isSuprema && !p.is_creator ? `
+                                        <button type="button" onclick="toggleLeaderRole('${escapeHtml(p.id)}', ${!p.is_division_director})"
+                                            class="px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/40 text-amber-300 border border-amber-500/40 text-[11px] font-mono-tech">
+                                            ${p.is_division_director ? "REMOVER LÍDER" : "PROMOVER A LÍDER"}
                                         </button>
                                     ` : ""}
                                 </div>
+
+                                ${!p.is_creator && !isSelf ? `
+                                    <button type="button" onclick="toggleBanAgent('${escapeHtml(p.id)}', ${!p.banned})"
+                                        class="px-3 py-1.5 rounded-lg ${p.banned ? "bg-emerald-700 hover:bg-emerald-600 text-white" : "bg-red-950 hover:bg-red-900 text-red-300 border border-red-700/50"} text-[11px] font-mono-tech">
+                                        ${p.banned ? "REATIVAR CONTA" : "BANIR / REMOVER"}
+                                    </button>
+                                ` : ""}
                             </div>
+                        ` : `
+                            <p class="text-[11px] font-mono-tech text-amber-400/80">Perfil protegido pela hierarquia superior.</p>
                         `}
                     </div>
                 `;
             }).join("");
 
-            const { data: allTickets } = await sbClient
+            const { data: tickets } = await sbClient
                 .from("support_tickets")
                 .select("*")
                 .order("created_at", { ascending: false });
 
-            const ticketsEl = document.getElementById("leader-tickets-list");
-            if (!allTickets || !allTickets.length) {
-                ticketsEl.innerHTML = `<p class="text-xs font-mono-tech text-slate-500">Nenhum chamado pendente.</p>`;
-            } else {
-                ticketsEl.innerHTML = allTickets.map(t => {
-                    const reqUser = allProfilesMap.get(t.requester_id);
+            const tList = document.getElementById("leader-tickets-list");
+            tList.innerHTML = (tickets && tickets.length)
+                ? tickets.map(t => {
+                    const author = allProfilesMap.get(t.created_by)?.username || "agente";
                     return `
                         <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
                             <div class="flex items-center justify-between gap-2">
                                 <span class="text-xs font-bold text-white">${escapeHtml(t.subject)}</span>
-                                <span class="text-[10px] font-mono-tech text-amber-300">${escapeHtml(t.status)}</span>
+                                <span class="text-[10px] font-mono-tech text-amber-300">${escapeHtml(t.priority)} • ${escapeHtml(t.status)}</span>
                             </div>
-                            <p class="text-[10px] font-mono-tech text-blue-400">De: ${escapeHtml(reqUser?.name || "Agente")} (@${escapeHtml(reqUser?.username || "usuario")})</p>
-                            <p class="text-xs text-slate-300 whitespace-pre-line">${escapeHtml(t.body)}</p>
+                            <p class="text-[10px] font-mono-tech text-slate-400">Por @${escapeHtml(author)}</p>
+                            <p class="text-xs text-slate-300">${escapeHtml(t.body)}</p>
                             <div class="flex gap-2 pt-1">
-                                <input type="text" id="leader-reply-${escapeHtml(t.id)}" value="${escapeHtml(t.admin_reply || "")}" placeholder="Responder solicitação..."
-                                    class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
-                                <button type="button" onclick="replySupportTicket('${escapeHtml(t.id)}', '${escapeHtml(t.requester_id)}', '${escapeHtml(t.subject)}')"
-                                    class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-mono-tech">
+                                <input type="text" id="reply-ticket-${escapeHtml(t.id)}" value="${escapeHtml(t.admin_reply || "")}" placeholder="Responder chamado..."
+                                    class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white">
+                                <button type="button" onclick="replySupportTicket('${escapeHtml(t.id)}', '${escapeHtml(t.created_by)}')"
+                                    class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-mono-tech">
                                     RESPONDER
                                 </button>
                             </div>
                         </div>
                     `;
-                }).join("");
-            }
+                }).join("")
+                : `<p class="text-xs font-mono-tech text-slate-500">Nenhum chamado registrado.</p>`;
 
+            const auditBox = document.getElementById("suprema-audit-box");
+            auditBox.classList.toggle("hidden", !isSuprema);
             if (isSuprema) {
                 const { data: logs } = await sbClient
                     .from("leader_audit_logs")
@@ -4593,84 +4519,39 @@
                     .limit(25);
 
                 const logsEl = document.getElementById("suprema-audit-logs");
-                logsEl.innerHTML = (logs || []).length
+                logsEl.innerHTML = (logs && logs.length)
                     ? logs.map(l => {
-                        const actor = allProfilesMap.get(l.actor_id);
+                        const actor = allProfilesMap.get(l.actor_id)?.username || "líder";
                         const dt = l.created_at ? new Date(l.created_at).toLocaleString("pt-BR") : "";
-                        return `<div class="p-2 rounded bg-slate-950 border border-slate-800 text-slate-300">
-                            <span class="text-amber-300">@${escapeHtml(actor?.username || "comando")}</span> • ${escapeHtml(dt)}<br>
-                            ${escapeHtml(l.action_summary)}
-                        </div>`;
+                        return `<div class="bg-slate-950 p-2 rounded border border-slate-800 text-slate-300"><strong class="text-amber-300">@${escapeHtml(actor)}</strong> (${escapeHtml(dt)}): ${escapeHtml(l.action_summary)}</div>`;
                     }).join("")
                     : `<p class="text-slate-500">Nenhuma ação de liderança registrada ainda.</p>`;
             }
         };
 
-        window.quickIncludeRankInLeaderCard = async function(targetId) {
-            if (!isLeaderOrSuprema()) return;
-            const input = document.getElementById(`ldr-custom-rank-${targetId}`);
-            const newRank = input?.value.trim();
-            if (!newRank) return;
-
-            const target = allProfilesMap.get(targetId);
-            if (!target) return;
-
-            const nextAssigned = Array.from(new Set([...(target.assigned_roles || []), newRank]));
-            const nextCustom = Array.from(new Set([...(target.custom_ranks || []), newRank]));
-            const rankSummary = nextAssigned.join(" • ");
-
-            const { error } = await sbClient
-                .from("profiles")
-                .update({
-                    rank: rankSummary,
-                    assigned_roles: nextAssigned,
-                    custom_ranks: nextCustom,
-                    primary_title: `${rankSummary} (${target.division})`
-                })
-                .eq("id", targetId);
-
-            if (error) {
-                showToast(`Erro ao incluir patente: ${error.message}`);
-                return;
-            }
-
-            await logLeaderAction(`Incluiu nova patente "${newRank}" no perfil de @${target.username}`);
-            await loadLeaderPanelData();
-            flashAutoSaveStatus("PATENTE INCLUÍDA");
-            showToast(`Patente "${newRank}" incluída e salva no perfil!`);
-        };
-
-        window.saveMemberCommandEdit = async function(targetId) {
+        window.saveLeaderAgentEdit = async function(targetId) {
             if (!isLeaderOrSuprema()) return;
             const target = allProfilesMap.get(targetId);
             if (!target) return;
 
             const isSelf = targetId === currentUserProfile.id;
-            const isSuprema = currentUserProfile.is_creator === true;
-
-            if (!isSuprema && !isSelf && (target.is_creator || target.is_division_director)) {
-                showToast("Apenas a Administradora Suprema pode editar outro Líder ou a Administração.");
+            if (!currentUserProfile.is_creator && !isSelf && (target.is_creator || target.is_division_director)) {
+                showToast("Você não tem permissão para alterar este perfil.");
                 return;
             }
 
-            const selectedRoles = Array.from(document.querySelectorAll(`input[data-group="chk-role-${targetId}"]:checked`)).map(el => el.value);
-            const selectedDivs = Array.from(document.querySelectorAll(`input[data-group="chk-div-${targetId}"]:checked`)).map(el => el.value);
-            const selectedAreas = Array.from(document.querySelectorAll(`input[data-group="chk-area-${targetId}"]:checked`)).map(el => el.value);
+            const selectedRoles = Array.from(document.querySelectorAll(`.role-cb-${targetId}:checked`)).map(el => el.value);
+            const selectedDivs = Array.from(document.querySelectorAll(`.div-cb-${targetId}:checked`)).map(el => el.value);
+            const selectedAreas = Array.from(document.querySelectorAll(`.area-cb-${targetId}:checked`)).map(el => el.value);
 
             const finalRoles = selectedRoles.length ? selectedRoles : ["Agente Especial"];
-            const finalDivs = selectedDivs.length ? selectedDivs : ["CID"];
-
+            const finalDivs = selectedDivs.length ? selectedDivs : [target.division || "CID"];
             const rankSummary = finalRoles.join(" • ");
             const divisionSummary = finalDivs.join(" / ");
 
-            const repFbi = parseInt(document.getElementById(`ldr-rep-fbi-${targetId}`).value, 10) || 0;
-            const repPros = parseInt(document.getElementById(`ldr-rep-pros-${targetId}`).value, 10) || 0;
-            const repJud = parseInt(document.getElementById(`ldr-rep-jud-${targetId}`).value, 10) || 0;
-
-            const leaderCheckbox = document.getElementById(`ldr-is-leader-${targetId}`);
-            const isLeader = target.is_creator
-                ? true
-                : ((isSuprema && leaderCheckbox) ? leaderCheckbox.checked : target.is_division_director);
+            const fbi = parseInt(document.getElementById(`rep-fbi-${targetId}`).value, 10) || 0;
+            const prosecution = parseInt(document.getElementById(`rep-pros-${targetId}`).value, 10) || 0;
+            const judicial = parseInt(document.getElementById(`rep-jud-${targetId}`).value, 10) || 0;
 
             const { error } = await sbClient
                 .from("profiles")
@@ -4680,90 +4561,308 @@
                     division: divisionSummary,
                     secondary_divisions: finalDivs,
                     assigned_areas: selectedAreas,
-                    is_division_director: isLeader,
                     primary_title: `${rankSummary} (${divisionSummary})`,
-                    reputation: { fbi: repFbi, prosecution: repPros, judicial: repJud }
+                    reputation: { fbi, prosecution, judicial }
                 })
                 .eq("id", targetId);
 
             if (error) {
-                showToast(`Erro ao atualizar membro: ${error.message}`);
+                showToast(`Erro ao atualizar agente: ${error.message}`);
                 return;
             }
 
-            await logLeaderAction(
-                `Atualizou @${target.username}: Cargos=[${finalRoles.join(", ")}], Divisões=[${finalDivs.join(", ")}], Áreas=[${selectedAreas.join(", ")}]`
+            await sendUserNotification(
+                targetId,
+                "rank_update",
+                "Atualização de Cargos, Divisões e Reputação",
+                `Seus cargos (${rankSummary}), divisões (${divisionSummary}) ou reputação foram atualizados por @${currentUserProfile.username}.`,
+                "profile"
             );
+
+            await logLeaderAction(`Atualizou cargos [${rankSummary}], divisões [${divisionSummary}] e reputação de @${target.username}`);
             await loadLeaderPanelData();
-            flashAutoSaveStatus("PERFIL ATUALIZADO");
-            showToast(`Cargos, áreas e divisões de @${target.username} salvos!`);
+            showToast("Cargos, áreas, divisões e reputação atualizados.");
         };
 
-        window.toggleMemberRemoval = async function(targetId, shouldRemove) {
-            if (!isLeaderOrSuprema() || targetId === currentUserProfile.id) return;
+        window.toggleLeaderRole = async function(targetId, makeLeader) {
+            if (!currentUserProfile?.is_creator) return;
             const target = allProfilesMap.get(targetId);
-            if (!target || target.is_creator) return;
+            if (!target) return;
+
+            const { error } = await sbClient
+                .from("profiles")
+                .update({ is_division_director: makeLeader })
+                .eq("id", targetId);
+
+            if (error) {
+                showToast(`Erro ao alterar cargo de liderança: ${error.message}`);
+                return;
+            }
+
+            await sendUserNotification(
+                targetId,
+                "rank_update",
+                makeLeader ? "Promoção a Líder" : "Alteração de Comando",
+                makeLeader
+                    ? "A Administradora Suprema promoveu você a Líder de Divisão."
+                    : "Seu acesso de Líder de Divisão foi revogado pela Administradora Suprema.",
+                "profile"
+            );
+
+            await logLeaderAction(`${makeLeader ? "Promoveu" : "Rebaixou"} @${target.username} no cargo de Líder`);
+            await loadLeaderPanelData();
+            showToast(makeLeader ? "Agente promovido a Líder!" : "Cargo de Líder removido.");
+        };
+
+        window.toggleBanAgent = async function(targetId, shouldBan) {
+            if (!isLeaderOrSuprema()) return;
+            const target = allProfilesMap.get(targetId);
+            if (!target || target.is_creator || targetId === currentUserProfile.id) return;
 
             if (!currentUserProfile.is_creator && target.is_division_director) {
-                showToast("Apenas a Administradora Suprema pode remover ou moderar um Líder.");
+                showToast("Apenas a Administradora Suprema pode moderar outro Líder.");
                 return;
             }
 
             const { error } = await sbClient
                 .from("profiles")
-                .update({ banned: shouldRemove, online: false })
+                .update({ banned: shouldBan, online: false })
                 .eq("id", targetId);
 
             if (error) {
-                showToast(`Erro ao alterar status do membro: ${error.message}`);
+                showToast(`Erro ao moderar conta: ${error.message}`);
                 return;
             }
 
-            await logLeaderAction(`${shouldRemove ? "Removeu/Baniu" : "Reintegrou"} o membro @${target.username}`);
+            await logLeaderAction(`${shouldBan ? "Baniu/Removeu" : "Reativou"} a conta de @${target.username}`);
             await loadLeaderPanelData();
-            showToast(shouldRemove ? "Membro removido e desconectado em tempo real." : "Membro reintegrado ao portal.");
+            showToast(shouldBan ? "Conta banida com sucesso." : "Conta reativada.");
         };
 
-        window.replySupportTicket = async function(ticketId, requesterId, subject) {
+        window.replySupportTicket = async function(ticketId, creatorUserId) {
             if (!isLeaderOrSuprema()) return;
-            const replyText = document.getElementById(`leader-reply-${ticketId}`).value.trim();
-            if (!replyText) return;
+            const reply = document.getElementById(`reply-ticket-${ticketId}`).value.trim();
+            if (!reply) return;
 
             const { error } = await sbClient
                 .from("support_tickets")
-                .update({
-                    admin_reply: replyText,
-                    status: "RESPONDIDO",
-                    replied_by: currentUserProfile.id
-                })
+                .update({ admin_reply: reply, status: "RESPONDIDO" })
                 .eq("id", ticketId);
 
             if (error) {
-                showToast(`Erro ao responder protocolo: ${error.message}`);
+                showToast(`Erro ao responder chamado: ${error.message}`);
                 return;
             }
 
             await sendUserNotification(
-                requesterId,
-                "support_reply",
-                "Solicitação de Suporte Respondida",
-                `Seu protocolo "${subject}" recebeu uma resposta de @${currentUserProfile.username}.`,
+                creatorUserId,
+                "support",
+                "Chamado de Suporte Respondido",
+                `O Comando respondeu seu protocolo: "${reply.slice(0, 90)}"`,
                 "support"
             );
 
-            await logLeaderAction(`Respondeu o chamado de suporte "${subject}"`);
+            await logLeaderAction(`Respondeu o chamado de suporte #${ticketId.slice(0, 8)}`);
             await loadLeaderPanelData();
-            showToast("Resposta enviada e agente notificado.");
+            showToast("Resposta enviada e usuário notificado.");
         };
 
         // =====================================================================
-        // 13. SESSÃO, REALTIME HUB & PRESENÇA ONLINE
+        // 13. CENTRAL DE NOTIFICAÇÕES (POP-UP CENTRALIZADO)
         // =====================================================================
-        async function hydrateAuthenticatedSession(authUser) {
-            if (!authUser) {
-                await forceCleanLogoutUI();
+        async function loadNotifications() {
+            if (!currentUserProfile) return;
+            const { data } = await sbClient
+                .from("user_notifications")
+                .select("*")
+                .eq("user_id", currentUserProfile.id)
+                .order("created_at", { ascending: false })
+                .limit(25);
+
+            notificationsCache = data || [];
+            renderNotificationsBadgeAndList();
+        }
+
+        function renderNotificationsBadgeAndList() {
+            const unread = notificationsCache.filter(n => !n.is_read).length;
+            const badge = document.getElementById("notif-badge");
+            if (badge) {
+                badge.textContent = String(unread);
+                badge.classList.toggle("hidden", unread === 0);
+            }
+
+            const listEl = document.getElementById("notifications-list");
+            if (!listEl) return;
+
+            if (!notificationsCache.length) {
+                listEl.innerHTML = `<p class="text-[11px] font-mono-tech text-slate-500 text-center py-4">Nenhuma notificação registrada.</p>`;
                 return;
             }
+
+            listEl.innerHTML = notificationsCache.map(n => `
+                <button type="button" onclick="openNotificationItem('${escapeHtml(n.id)}', '${escapeHtml(n.link_tab || "dossiers")}')"
+                    class="w-full text-left p-2.5 rounded-xl border transition ${
+                        n.is_read ? "bg-slate-950/70 border-slate-800 text-slate-400" : "bg-blue-950/40 border-blue-500/50 text-white"
+                    }">
+                    <div class="flex items-center justify-between gap-2 mb-0.5">
+                        <span class="text-[11px] font-bold text-amber-300 truncate">${escapeHtml(n.title)}</span>
+                        ${!n.is_read ? `<span class="w-2 h-2 rounded-full bg-blue-400 shrink-0"></span>` : ""}
+                    </div>
+                    <p class="text-[11px] leading-snug">${escapeHtml(n.message)}</p>
+                </button>
+            `).join("");
+        }
+
+        window.toggleNotificationsDrawer = function() {
+            document.getElementById("notifications-drawer").classList.toggle("hidden");
+        };
+
+        window.openNotificationItem = async function(notifId, linkTab) {
+            await sbClient
+                .from("user_notifications")
+                .update({ is_read: true })
+                .eq("id", notifId);
+
+            document.getElementById("notifications-drawer").classList.add("hidden");
+            await loadNotifications();
+            if (linkTab) await switchWorkspaceTab(linkTab);
+        };
+
+        window.markAllNotificationsRead = async function() {
+            await sbClient
+                .from("user_notifications")
+                .update({ is_read: true })
+                .eq("user_id", currentUserProfile.id)
+                .eq("is_read", false);
+            await loadNotifications();
+        };
+
+        // =====================================================================
+        // 14. PRESENCE & SUPABASE REALTIME
+        // =====================================================================
+        function renderOnlineAgentsList() {
+            const listEl = document.getElementById("realtime-online-list");
+            if (!listEl) return;
+
+            const onlineProfiles = Array.from(allProfilesMap.values())
+                .filter(p => !p.banned && onlineAgentIds.has(p.id));
+
+            if (!onlineProfiles.length) {
+                listEl.innerHTML = `<p class="text-xs font-mono-tech text-slate-500 col-span-full">Aguardando sincronização de presença...</p>`;
+                return;
+            }
+
+            listEl.innerHTML = onlineProfiles.map(p => `
+                <button type="button" onclick="inspectAgentProfile('${escapeHtml(p.id)}')" class="bg-slate-950/80 border border-slate-800 hover:border-blue-500/40 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-left">
+                    <div class="flex items-center gap-2 min-w-0">
+                        ${renderAvatarHtml(p, "w-7 h-7", "text-[10px]")}
+                        <div class="min-w-0">
+                            <p class="text-xs font-bold text-white truncate">${escapeHtml(p.name)} <span class="font-mono-tech text-blue-400">@${escapeHtml(p.username)}</span></p>
+                            <p class="text-[10px] font-mono-tech text-slate-400 truncate">${escapeHtml(p.rank)} • ${escapeHtml(p.division)}</p>
+                        </div>
+                    </div>
+                    <span class="text-[10px] font-mono-tech text-emerald-400 shrink-0">ONLINE</span>
+                </button>
+            `).join("");
+        }
+
+        async function setupRealtimeSubscriptions() {
+            if (realtimeHubChannel) await sbClient.removeChannel(realtimeHubChannel);
+            if (presenceChannel) await sbClient.removeChannel(presenceChannel);
+
+            realtimeHubChannel = sbClient
+                .channel("sentinel-realtime-hub-v6")
+                .on("postgres_changes", { event: "*", schema: "public", table: "dossiers" }, async () => {
+                    await loadDossiers();
+                })
+                .on("postgres_changes", { event: "*", schema: "public", table: "police_occurrences" }, async () => {
+                    await loadOccurrences();
+                })
+                .on("postgres_changes", { event: "*", schema: "public", table: "fbi_official_docs" }, async () => {
+                    await loadFbiOfficialDocs();
+                })
+                .on("postgres_changes", { event: "*", schema: "public", table: "dossier_attachments" }, async (payload) => {
+                    if (activeDossierId && (payload.new?.dossier_id === activeDossierId || payload.old?.dossier_id === activeDossierId)) {
+                        await loadDossierAttachments(activeDossierId);
+                    }
+                })
+                .on("postgres_changes", { event: "*", schema: "public", table: "direct_messages" }, async (payload) => {
+                    const row = payload.new || payload.old;
+                    if (!row || !activeFriendId) return;
+                    const me = currentUserProfile.id;
+                    const isCurrentConv =
+                        (row.sender_id === me && row.recipient_id === activeFriendId) ||
+                        (row.sender_id === activeFriendId && row.recipient_id === me);
+                    if (isCurrentConv) await loadFriendMessages();
+                })
+                .on("postgres_changes", { event: "*", schema: "public", table: "friendships" }, async () => {
+                    await loadFriendsAndRequests();
+                })
+                .on("postgres_changes", { event: "*", schema: "public", table: "user_notifications" }, async (payload) => {
+                    const row = payload.new;
+                    if (row && row.user_id === currentUserProfile.id) {
+                        await loadNotifications();
+                        if (payload.eventType === "INSERT") {
+                            showToast(`Notificação: ${row.title}`);
+                        }
+                    }
+                })
+                .on("postgres_changes", { event: "*", schema: "public", table: "site_appearance" }, async () => {
+                    await loadAndApplySiteAppearance();
+                })
+                .on("postgres_changes", { event: "*", schema: "public", table: "fbi_arsenal" }, async () => {
+                    await loadArsenalItems();
+                })
+                .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, async (payload) => {
+                    await refreshProfilesDirectory(isLeaderOrSuprema());
+                    renderOnlineAgentsList();
+                    renderFriendsList();
+                    renderChatTabFriendsList();
+                    renderAgentsDirectoryForFriends();
+                    if (payload.new?.id === currentUserProfile?.id && payload.new?.banned) {
+                        showToast("Sua conta foi suspensa pela Administração.");
+                        await logout();
+                    }
+                })
+                .subscribe();
+
+            presenceChannel = sbClient.channel("sentinel-online-agents", {
+                config: { presence: { key: currentUserProfile.id } }
+            });
+
+            presenceChannel
+                .on("presence", { event: "sync" }, () => {
+                    const state = presenceChannel.presenceState();
+                    onlineAgentIds = new Set(Object.keys(state));
+                    renderOnlineAgentsList();
+                    renderFriendsList();
+                    renderChatTabFriendsList();
+                })
+                .subscribe(async (status) => {
+                    if (status === "SUBSCRIBED") {
+                        await presenceChannel.track({
+                            user_id: currentUserProfile.id,
+                            username: currentUserProfile.username,
+                            online_at: new Date().toISOString()
+                        });
+                    }
+                });
+
+            clearInterval(heartbeatTimer);
+            heartbeatTimer = setInterval(async () => {
+                if (!currentUserProfile) return;
+                await sbClient
+                    .from("profiles")
+                    .update({ online: true, last_seen: new Date().toISOString() })
+                    .eq("id", currentUserProfile.id);
+            }, 30000);
+        }
+
+        // =====================================================================
+        // 15. HIDRATAÇÃO DE SESSÃO & LOGOUT
+        // =====================================================================
+        async function hydrateAuthenticatedSession(authUser) {
+            await loadAndApplySiteAppearance();
 
             const { data: profile, error } = await sbClient
                 .from("profiles")
@@ -4772,327 +4871,102 @@
                 .single();
 
             if (error || !profile) {
+                showToast("Perfil operacional não encontrado no Supabase.");
                 await sbClient.auth.signOut();
-                await forceCleanLogoutUI();
                 return;
             }
 
             if (profile.banned) {
+                showToast("ACESSO NEGADO: Esta conta está banida ou removida.");
                 await sbClient.auth.signOut();
-                await forceCleanLogoutUI();
-                showToast("Esta conta foi removida ou banida e a sessão foi encerrada.");
                 return;
             }
 
             currentUserProfile = profile;
+            await sbClient
+                .from("profiles")
+                .update({ online: true, last_seen: new Date().toISOString() })
+                .eq("id", profile.id);
+
             document.getElementById("auth-screen").classList.add("hidden");
             document.getElementById("app-screen").classList.remove("hidden");
 
             renderHeaderUserBadge();
 
             document.getElementById("role-permission-pill").textContent = profile.is_creator
-                ? "SUPREMA"
-                : (profile.is_division_director ? "LÍDER" : "AGENTE");
+                ? "ADMIN SUPREMA"
+                : (profile.is_division_director ? "LÍDER DE DIVISÃO" : "AGENTE OPERACIONAL");
 
-            const cmdSection = document.getElementById("sidebar-command-section");
-            if (cmdSection) {
-                cmdSection.classList.toggle("hidden", !isLeaderOrSuprema(profile));
-                document.getElementById("nav-leader-label").textContent = profile.is_creator
-                    ? "ADMIN SUPREMA"
-                    : "PAINEL LÍDER";
-            }
+            const canCommand = isLeaderOrSuprema(profile);
+            const commandSection = document.getElementById("sidebar-command-section");
+            if (commandSection) commandSection.classList.toggle("hidden", !canCommand);
+            document.getElementById("nav-leader-label").textContent = profile.is_creator
+                ? "ADMIN SUPREMA"
+                : "PAINEL LÍDER";
 
-            await loadAndApplySiteAppearance();
-            setupRealtimeHub(authUser.id);
-            setupRealtimePresence(authUser.id);
-            await loadDossiers();
-            await loadNotifications();
-            lucide.createIcons();
-        }
+            await Promise.all([
+                loadDossiers(),
+                loadOccurrences(),
+                loadFbiOfficialDocs(),
+                loadFriendsAndRequests(),
+                loadNotifications()
+            ]);
 
-        function setupRealtimeHub(userId) {
-            if (realtimeHubChannel) sbClient.removeChannel(realtimeHubChannel);
-
-            realtimeHubChannel = sbClient
-                .channel("sentinel-realtime-hub")
-                .on(
-                    "postgres_changes",
-                    { event: "UPDATE", schema: "public", table: "profiles" },
-                    async (payload) => {
-                        if (payload.new?.id === userId && payload.new?.banned === true) {
-                            await sbClient.auth.signOut();
-                            await forceCleanLogoutUI();
-                            showToast("Seu acesso foi revogado. Sessão encerrada imediatamente.");
-                            return;
-                        }
-                        if (payload.new?.id) {
-                            allProfilesMap.set(payload.new.id, payload.new);
-                            if (payload.new.id === userId) {
-                                currentUserProfile = payload.new;
-                                renderHeaderUserBadge();
-                            }
-                            if (!document.getElementById("workspace-chat").classList.contains("hidden")) {
-                                renderChatTabFriendsList();
-                            }
-                            if (!document.getElementById("workspace-comms").classList.contains("hidden")) {
-                                renderFriendsList();
-                                renderAgentsDirectoryForFriends();
-                            }
-                            if (isLeaderOrSuprema() && !document.getElementById("workspace-adm").classList.contains("hidden")) {
-                                await loadAdminManagementData();
-                            }
-                        }
-                    }
-                )
-                .on(
-                    "postgres_changes",
-                    { event: "*", schema: "public", table: "dossiers" },
-                    async () => {
-                        if (!currentUserProfile) return;
-                        await loadDossiers();
-                        if (isLeaderOrSuprema() && !document.getElementById("workspace-adm").classList.contains("hidden")) {
-                            await loadAdminManagementData();
-                        }
-                    }
-                )
-                .on(
-                    "postgres_changes",
-                    { event: "*", schema: "public", table: "police_occurrences" },
-                    async () => {
-                        if (!currentUserProfile) return;
-                        if (!document.getElementById("workspace-occurrences").classList.contains("hidden")) {
-                            await loadOccurrences();
-                        }
-                        if (isLeaderOrSuprema() && !document.getElementById("workspace-adm").classList.contains("hidden")) {
-                            await loadAdminManagementData();
-                        }
-                    }
-                )
-                .on(
-                    "postgres_changes",
-                    { event: "*", schema: "public", table: "fbi_official_docs" },
-                    async () => {
-                        if (!currentUserProfile) return;
-                        if (!document.getElementById("workspace-fbidocs").classList.contains("hidden")) {
-                            await loadFbiOfficialDocs();
-                        }
-                        if (isLeaderOrSuprema() && !document.getElementById("workspace-adm").classList.contains("hidden")) {
-                            await loadAdminManagementData();
-                        }
-                    }
-                )
-                .on(
-                    "postgres_changes",
-                    { event: "*", schema: "public", table: "friendships" },
-                    async () => {
-                        if (currentUserProfile) await loadFriendsAndRequests();
-                    }
-                )
-                .on(
-                    "postgres_changes",
-                    { event: "*", schema: "public", table: "direct_messages" },
-                    async () => {
-                        if (currentUserProfile && activeFriendId && !document.getElementById("workspace-chat").classList.contains("hidden")) {
-                            await loadFriendMessages();
-                        }
-                    }
-                )
-                .on(
-                    "postgres_changes",
-                    { event: "*", schema: "public", table: "user_notifications", filter: `user_id=eq.${userId}` },
-                    async () => {
-                        if (currentUserProfile) await loadNotifications();
-                    }
-                )
-                .on(
-                    "postgres_changes",
-                    { event: "*", schema: "public", table: "site_appearance" },
-                    async () => {
-                        await loadAndApplySiteAppearance();
-                        if (isLeaderOrSuprema() && !document.getElementById("workspace-adm").classList.contains("hidden")) {
-                            await loadAdminManagementData();
-                        }
-                    }
-                )
-                .on(
-                    "postgres_changes",
-                    { event: "*", schema: "public", table: "fbi_arsenal" },
-                    async () => {
-                        if (currentUserProfile && !document.getElementById("workspace-arsenal").classList.contains("hidden")) {
-                            await loadArsenalItems();
-                        }
-                    }
-                )
-                .on(
-                    "postgres_changes",
-                    { event: "*", schema: "public", table: "support_tickets" },
-                    async () => {
-                        if (!currentUserProfile) return;
-                        if (!document.getElementById("workspace-support").classList.contains("hidden")) {
-                            await loadSupportTickets();
-                        }
-                        if (isLeaderOrSuprema() && !document.getElementById("workspace-leader").classList.contains("hidden")) {
-                            await loadLeaderPanelData();
-                        }
-                    }
-                )
-                .subscribe();
-        }
-
-        function setupRealtimePresence(userId) {
-            if (presenceChannel) sbClient.removeChannel(presenceChannel);
-            if (heartbeatTimer) clearInterval(heartbeatTimer);
-
-            const markOnlineState = async (isOnline) => {
-                await sbClient
-                    .from("profiles")
-                    .update({ online: isOnline, last_seen: new Date().toISOString() })
-                    .eq("id", userId);
-            };
-
-            markOnlineState(true);
-            heartbeatTimer = setInterval(() => markOnlineState(true), 25000);
-
-            presenceChannel = sbClient.channel("sentinel-online-agents", {
-                config: { presence: { key: userId } }
-            });
-
-            const syncPresenceList = async () => {
-                onlineAgentIds = new Set(Object.keys(presenceChannel.presenceState()));
-                await renderRealtimeOnlineAgents();
-                if (!document.getElementById("workspace-chat").classList.contains("hidden")) {
-                    renderChatTabFriendsList();
-                }
-                if (!document.getElementById("workspace-comms").classList.contains("hidden")) {
-                    renderFriendsList();
-                }
-            };
-
-            presenceChannel
-                .on("presence", { event: "sync" }, syncPresenceList)
-                .on("presence", { event: "join" }, syncPresenceList)
-                .on("presence", { event: "leave" }, syncPresenceList)
-                .subscribe(async (status) => {
-                    if (status === "SUBSCRIBED") {
-                        await presenceChannel.track({ user_id: userId, online_at: new Date().toISOString() });
-                    }
-                });
-
-            window.addEventListener("beforeunload", () => {
-                if (presenceChannel) presenceChannel.untrack();
-                const url = `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`;
-                if (navigator.sendBeacon) {
-                    navigator.sendBeacon(
-                        url,
-                        new Blob([JSON.stringify({ online: false, last_seen: new Date().toISOString() })], {
-                            type: "application/json"
-                        })
-                    );
-                }
-            });
-        }
-
-        async function renderRealtimeOnlineAgents() {
-            const ids = Array.from(onlineAgentIds);
-            const listEl = document.getElementById("realtime-online-list");
-            if (!listEl) return;
-
-            if (!ids.length) {
-                listEl.innerHTML = `<p class="text-xs font-mono-tech text-slate-500">Nenhum agente ativo no canal neste instante.</p>`;
-                return;
-            }
-
-            const { data: activeProfiles } = await sbClient
-                .from("profiles")
-                .select("id, name, username, rank, division, avatar_url, banned")
-                .in("id", ids)
-                .eq("banned", false);
-
-            listEl.innerHTML = (activeProfiles || []).map(p => `
-                <div class="bg-slate-950/90 border border-emerald-500/30 rounded-xl p-2.5 flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2.5 min-w-0">
-                        ${renderAvatarHtml(p, "w-8 h-8", "text-[11px]")}
-                        <div class="min-w-0">
-                            <div class="flex items-center gap-1.5">
-                                <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
-                                <span class="text-xs font-bold text-white truncate">${escapeHtml(p.name)}</span>
-                                <span class="text-xs font-mono-tech text-blue-400">@${escapeHtml(p.username)}</span>
-                            </div>
-                            <p class="text-[10px] font-mono-tech text-slate-400 truncate">${escapeHtml(p.rank)} • ${escapeHtml(p.division)}</p>
-                        </div>
-                    </div>
-                    <span class="text-[10px] font-mono-tech text-emerald-400 shrink-0">ONLINE</span>
-                </div>
-            `).join("");
-        }
-
-        async function forceCleanLogoutUI() {
-            if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
-            if (realtimeHubChannel) { sbClient.removeChannel(realtimeHubChannel); realtimeHubChannel = null; }
-            if (presenceChannel) {
-                await presenceChannel.untrack();
-                sbClient.removeChannel(presenceChannel);
-                presenceChannel = null;
-            }
-            currentUserProfile = null;
-            activeDossierId = null;
-            activeFriendId = null;
-            document.getElementById("login-password").value = "";
-            document.getElementById("login-piv").value = "";
-            document.getElementById("app-screen").classList.add("hidden");
-            document.getElementById("auth-screen").classList.remove("hidden");
-
-            const savedId = localStorage.getItem(REMEMBERED_ID_KEY);
-            if (savedId) document.getElementById("login-identifier").value = savedId;
+            await setupRealtimeSubscriptions();
+            setDbStatus("SUPABASE: CONECTADO", true);
             lucide.createIcons();
         }
 
         window.logout = async function() {
-            const { data: { session } } = await sbClient.auth.getSession();
-            if (session?.user) {
+            if (currentUserProfile) {
                 await sbClient
                     .from("profiles")
                     .update({ online: false, last_seen: new Date().toISOString() })
-                    .eq("id", session.user.id);
+                    .eq("id", currentUserProfile.id);
             }
+
+            clearInterval(heartbeatTimer);
+            if (realtimeHubChannel) await sbClient.removeChannel(realtimeHubChannel);
+            if (presenceChannel) await sbClient.removeChannel(presenceChannel);
+
             await sbClient.auth.signOut();
-            await forceCleanLogoutUI();
+            currentUserProfile = null;
+            activeDossierId = null;
+            activeFriendId = null;
+
+            document.getElementById("app-screen").classList.add("hidden");
+            document.getElementById("auth-screen").classList.remove("hidden");
             showToast("Sessão encerrada com segurança.");
         };
 
         // =====================================================================
-        // 14. INICIALIZAÇÃO
+        // 16. INICIALIZAÇÃO AO CARREGAR A PÁGINA
         // =====================================================================
-        window.addEventListener("DOMContentLoaded", async () => {
-            if (localStorage.getItem(MOBILE_PREVIEW_KEY) === "1") {
-                applyMobilePreviewState(true);
-            }
+        (async function bootstrapPortal() {
+            applyMobilePreviewState(localStorage.getItem(MOBILE_PREVIEW_KEY) === "1");
+            syncDynamicDivisionSelects();
 
-            regenerateRegPiv();
-            const savedId = localStorage.getItem(REMEMBERED_ID_KEY);
-            if (savedId) document.getElementById("login-identifier").value = savedId;
+            const remembered = localStorage.getItem(REMEMBERED_ID_KEY);
+            if (remembered) {
+                document.getElementById("login-identifier").value = remembered;
+            }
 
             await loadAndApplySiteAppearance();
 
-            try {
-                const { data: { session }, error } = await sbClient.auth.getSession();
-                setDbStatus(error ? "SUPABASE: VERIFICAR TABELAS" : "SUPABASE: CONECTADO", !error);
-
-                if (session?.user) {
-                    await hydrateAuthenticatedSession(session.user);
-                } else {
-                    await forceCleanLogoutUI();
-                }
-            } catch (err) {
-                console.error(err);
-                setDbStatus("SUPABASE: OFFLINE", false);
-                await forceCleanLogoutUI();
+            const { data: sessionData, error } = await sbClient.auth.getSession();
+            if (error) {
+                setDbStatus("SUPABASE: VERIFICAR CONEXÃO", false);
+                lucide.createIcons();
+                return;
             }
 
-            lucide.createIcons();
-        });
+            setDbStatus("SUPABASE: ONLINE", true);
+            if (sessionData?.session?.user) {
+                await hydrateAuthenticatedSession(sessionData.session.user);
+            } else {
+                lucide.createIcons();
+            }
+        })();
     </script>
 </body>
 </html>
-
-
