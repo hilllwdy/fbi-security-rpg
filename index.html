@@ -1191,6 +1191,15 @@
                         </div>
                     </div>
 
+                    <div id="profile-prod-box" class="hidden bg-slate-950/90 p-3 rounded-xl border border-emerald-500/30 space-y-2">
+                        <p class="text-[10px] font-mono-tech text-emerald-300 uppercase">Produtividade • visível para você e para o comando</p>
+                        <div class="grid grid-cols-3 gap-2 text-center">
+                            <div><span class="text-[10px] font-mono-tech text-slate-400 block">REP TAREFAS</span><span id="profile-prod-rep" class="text-sm font-bold text-amber-300 font-mono-tech"></span></div>
+                            <div><span class="text-[10px] font-mono-tech text-slate-400 block">CORRETAS</span><span id="profile-prod-count" class="text-sm font-bold text-white font-mono-tech"></span></div>
+                            <div><span class="text-[10px] font-mono-tech text-slate-400 block">SALÁRIO TOTAL</span><span id="profile-prod-salary" class="text-sm font-bold text-emerald-300 font-mono-tech"></span></div>
+                        </div>
+                    </div>
+
                     <div class="space-y-2 text-xs">
                         <p><span class="font-mono-tech text-slate-400">IDADE:</span> <span id="profile-card-age" class="text-white"></span></p>
                         <p><span class="font-mono-tech text-slate-400">PATENTES & CARGOS:</span> <span id="profile-card-roles" class="text-amber-200"></span></p>
@@ -1856,6 +1865,11 @@
                 return;
             }
 
+            if (tab === "productivity") {
+                await openCustomTab("workspace-productivity");
+                return;
+            }
+
             const allTabs = ["dossiers", "occurrences", "fbidocs", "chat", "comms", "arsenal", "profile", "support", "adm", "leader"];
             allTabs.forEach(t => {
                 const panel = document.getElementById(`workspace-${t}`);
@@ -1896,7 +1910,7 @@
             if (tab === "chat") await loadFriendsAndRequests();
             if (tab === "comms") await loadFriendsAndRequests();
             if (tab === "arsenal") await loadArsenalItems();
-            if (tab === "profile") renderOwnProfileView();
+            if (tab === "profile") { renderOwnProfileView(); await loadOwnProductivitySummary(); }
             if (tab === "support") await loadSupportTickets();
             if (tab === "adm") await loadAdminManagementData();
             if (tab === "leader") await loadLeaderPanelData();
@@ -4265,7 +4279,7 @@
                         <p class="text-xs font-mono-tech text-slate-400">${escapeHtml(p.rank)} • Divisão: ${escapeHtml(p.division)}</p>
                     </div>
                 </div>
-                <div class="grid grid-cols-3 gap-2 text-center bg-slate-950 p-2.5 rounded-xl border border-slate-800 text-xs font-mono-tech">
+                <div class="${(p.id === currentUserProfile.id || isLeaderOrSuprema()) ? "grid" : "hidden"} grid-cols-3 gap-2 text-center bg-slate-950 p-2.5 rounded-xl border border-slate-800 text-xs font-mono-tech">
                     <div><span class="text-slate-400 block text-[10px]">FBI</span><strong class="text-blue-400">${rep.fbi ?? 10}</strong></div>
                     <div><span class="text-slate-400 block text-[10px]">PROMOTORIA</span><strong class="text-amber-400">${rep.prosecution ?? 10}</strong></div>
                     <div><span class="text-slate-400 block text-[10px]">JUDICIAL</span><strong class="text-emerald-400">${rep.judicial ?? 10}</strong></div>
@@ -4831,6 +4845,7 @@
                     const row = payload.new;
                     if (row && row.user_id === currentUserProfile.id) {
                         await loadNotifications();
+                        if (row.link_tab === "productivity") await loadProductivityArea();
                         if (payload.eventType === "INSERT") {
                             showToast(`Notificação: ${row.title}`);
                         }
@@ -5024,9 +5039,6 @@ const EXTERNAL_AREAS = {
     judge:      { label: "Juiz",     area: "Área do Juiz (Judiciário)" }
 };
 
-let activityCategoriesCache = [];
-let myActivitiesCache = [];
-let commandActivitiesCache = [];
 let citizenOccurrencesCache = [];
 
 function initSentinelSystem() {
@@ -5294,6 +5306,15 @@ function injectDedicatedTabsAndPanels() {
         </button>
     `);
 
+    document.body.insertAdjacentHTML("beforeend", `
+        <div id="activity-modal" class="hidden fixed inset-0 z-[45] bg-black/80 flex items-center justify-center p-4">
+            <div class="glass-panel w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl p-5 border border-slate-700 space-y-3">
+                <div class="flex justify-end"><button type="button" onclick="closeActivityModal()" class="text-xs font-mono-tech text-red-400">FECHAR [X]</button></div>
+                <div id="activity-modal-body" class="space-y-3"></div>
+            </div>
+        </div>
+    `);
+
     appContainer.insertAdjacentHTML("beforeend", `
         <!-- ABA: PRODUTIVIDADE (REP & SALÁRIO) -->
         <main id="workspace-productivity" class="hidden flex-1 w-full p-4 sm:p-6 space-y-6">
@@ -5327,8 +5348,8 @@ function injectDedicatedTabsAndPanels() {
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <!-- Membros/Agentes apenas adicionam o que fizeram e veem em tempo real quanto vale -->
                 <section class="lg:col-span-5 glass-panel rounded-2xl p-5 border border-slate-800 space-y-3 h-fit">
-                    <h3 class="text-sm font-bold text-white uppercase">Registrar Atividade Realizada</h3>
-                    <form onsubmit="handleMemberAddActivity(event)" class="space-y-3">
+                    <h3 id="prod-form-title" class="text-sm font-bold text-white uppercase">Registrar Atividade Realizada</h3>
+                    <form id="prod-form" onsubmit="handleMemberAddActivity(event)" class="space-y-3">
                         <div>
                             <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Categoria do Item</label>
                             <select id="prod-cat-select" onchange="renderSelectedItemLiveValue()" required
@@ -5353,27 +5374,47 @@ function injectDedicatedTabsAndPanels() {
                         <button type="submit" id="btn-prod-add" class="w-full accent-btn text-white font-semibold py-2.5 rounded-xl text-xs font-mono-tech uppercase">
                             ENVIAR PARA PRODUTIVIDADE
                         </button>
+                        <button type="button" id="btn-prod-cancel" onclick="cancelActivityCorrection()" class="hidden w-full bg-slate-800 text-slate-300 py-2 rounded-xl text-xs font-mono-tech">CANCELAR CORREÇÃO</button>
                     </form>
                 </section>
 
                 <section class="lg:col-span-7 glass-panel rounded-2xl p-5 border border-slate-800 space-y-3">
-                    <h3 class="text-sm font-bold text-white uppercase">Meus Registros na Produtividade</h3>
+                    <div class="flex items-center justify-between gap-2">
+                        <h3 class="text-sm font-bold text-white uppercase">Meus Registros na Produtividade</h3>
+                        <button type="button" onclick="loadProductivityArea()" class="px-3 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono-tech text-white">ATUALIZAR</button>
+                    </div>
                     <div id="prod-my-list" class="space-y-2.5 max-h-[520px] overflow-y-auto"></div>
                 </section>
             </div>
 
-            <!-- Exclusivo Admin Suprema e Líderes: alterar valores/REP e marcar como visto/aprovado -->
-            <section id="prod-command-box" class="hidden grid-cols-1 lg:grid-cols-12 gap-6 pt-2">
-                <div class="lg:col-span-7 glass-panel rounded-2xl p-5 border border-amber-500/40 space-y-3">
-                    <h3 class="text-sm font-bold text-amber-300 uppercase">
-                        Conferência do Comando (Marcar como Visto & Calcular Ganho)
-                    </h3>
+            <!-- Exclusivo Admin Suprema e Líderes -->
+            <section id="prod-command-box" class="hidden space-y-6 pt-2">
+                <div class="glass-panel rounded-2xl p-5 border border-amber-500/40 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h3 class="text-sm font-bold text-amber-300 uppercase">Conferência do Comando</h3>
+                        <select id="prod-queue-filter" onchange="renderCommandQueue()" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white">
+                            <option value="PENDENTE">Em análise</option>
+                            <option value="CORRECAO">Devolvidas para correção</option>
+                            <option value="VISTO_APROVADO">Corretas</option>
+                            <option value="RECUSADA">Inválidas</option>
+                            <option value="TODAS">Todas</option>
+                        </select>
+                    </div>
                     <div id="prod-command-queue" class="space-y-3 max-h-[520px] overflow-y-auto"></div>
                 </div>
-                <div class="lg:col-span-5 glass-panel rounded-2xl p-5 border border-emerald-500/30 space-y-3 h-fit">
-                    <h3 class="text-xs font-mono-tech text-emerald-300 uppercase font-bold">
-                        Alterar Valores de REP e Acréscimo (Admin Suprema & Líderes)
-                    </h3>
+                <div class="glass-panel rounded-2xl p-5 border border-emerald-500/30 space-y-3">
+                    <h3 class="text-sm font-bold text-emerald-300 uppercase">REP e Salário dos Membros</h3>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs text-slate-300">
+                            <thead class="text-[10px] font-mono-tech text-slate-500 uppercase">
+                                <tr><th>Membro</th><th>Corretas</th><th>REP</th><th>Salário-base (R$)</th><th>Por tarefas</th><th>Total</th></tr>
+                            </thead>
+                            <tbody id="prod-command-members"></tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="glass-panel rounded-2xl p-5 border border-slate-800 space-y-3">
+                    <h3 class="text-xs font-mono-tech text-emerald-300 uppercase font-bold">Categorias: valor em REP e em R$</h3>
                     <div id="prod-command-rules" class="space-y-2"></div>
                 </div>
             </section>
@@ -5434,207 +5475,312 @@ function injectDedicatedTabsAndPanels() {
 }
 
 // ----------------------------------------------------------------------------
-// 4. LÓGICA DE PRODUTIVIDADE (REP & SALÁRIO)
+// 4. PRODUTIVIDADE: ENVIO, CONFERÊNCIA, REP & SALÁRIO
+//    Todos os cálculos e permissões ficam no banco (funções sentinel_*).
 // ----------------------------------------------------------------------------
+const PROD_STATUS = {
+    PENDENTE:       { label: "EM ANÁLISE",             css: "text-amber-300" },
+    VISTO_APROVADO: { label: "CORRETA",                css: "text-emerald-400" },
+    CORRECAO:       { label: "DEVOLVIDA P/ CORREÇÃO",  css: "text-orange-400" },
+    RECUSADA:       { label: "INVÁLIDA",               css: "text-red-400" }
+};
+let prodData = null;
+let prodEditingId = null;
+
+const prodMoney = v => Number(v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+const prodStatus = s => PROD_STATUS[s] || { label: s || "—", css: "text-slate-400" };
+const prodDate = d => d ? new Date(d).toLocaleString("pt-BR") : "";
+const prodInput = "bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white";
+
+async function prodRpc(name, params) {
+    const { data, error } = await sbClient.rpc(name, params);
+    if (error) {
+        const missing = /could not find the function|does not exist|schema cache/i.test(error.message);
+        showToast(missing ? "Banco desatualizado: rode o supabase_atualizacao.sql no SQL Editor do Supabase." : error.message);
+        return { ok: false };
+    }
+    return { ok: true, data };
+}
+
 window.renderSelectedItemLiveValue = function() {
     const catId = document.getElementById("prod-cat-select")?.value;
     const badge = document.getElementById("prod-selected-item-badge");
-    const cat = activityCategoriesCache.find(c => c.id === catId);
+    const cat = (prodData?.categorias || []).find(c => String(c.id) === catId);
     if (!badge) return;
-    if (!cat) {
-        badge.textContent = "Valor deste item: -- REP | +R$ 0,00";
+    badge.textContent = cat
+        ? `${cat.label}: vale ${cat.rep_points} REP e + ${prodMoney(cat.salary_bonus)} quando marcada como correta`
+        : "Selecione uma categoria.";
+};
+
+window.loadProductivityArea = async function() {
+    if (!isAgentAccount()) return;
+    const res = await prodRpc("sentinel_produtividade");
+    if (!res.ok || !res.data) return;
+    prodData = res.data;
+
+    const r = prodData.resumo;
+    document.getElementById("prod-kpi-rep").textContent = `${r.rep} REP`;
+    document.getElementById("prod-kpi-base").textContent = prodMoney(r.base);
+    document.getElementById("prod-kpi-bonus").textContent = `+ ${prodMoney(r.bonus)}`;
+    document.getElementById("prod-kpi-total").textContent = prodMoney(r.total);
+    renderProfileProductivity(r);
+
+    document.getElementById("prod-live-values-table").innerHTML = prodData.categorias.map(c => `
+        <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5">
+            <p class="font-bold text-white truncate">${escapeHtml(c.label)}</p>
+            <p class="font-mono-tech text-[11px] text-amber-300 mt-0.5">${c.rep_points} REP • + ${prodMoney(c.salary_bonus)}</p>
+        </div>`).join("") || `<p class="text-slate-500">Nenhuma categoria cadastrada.</p>`;
+
+    const sel = document.getElementById("prod-cat-select");
+    const chosen = sel.value;
+    sel.innerHTML = prodData.categorias.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join("");
+    if (prodData.categorias.some(c => String(c.id) === chosen)) sel.value = chosen;
+    renderSelectedItemLiveValue();
+
+    document.getElementById("prod-my-list").innerHTML = prodData.minhas.map(a => {
+        const st = prodStatus(a.status);
+        return `
+        <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-1.5">
+            <div class="flex justify-between gap-2 text-xs">
+                <span class="font-bold text-white">${escapeHtml(a.title)}</span>
+                <span class="font-mono-tech ${st.css}">${st.label}</span>
+            </div>
+            <p class="text-[11px] font-mono-tech text-blue-300">${escapeHtml(a.categoria || "")} • +${a.rep_awarded} REP | + ${prodMoney(a.bonus_awarded)}</p>
+            ${a.review_message ? `<p class="text-[11px] text-orange-200 bg-orange-950/40 border border-orange-500/30 rounded p-2 whitespace-pre-line">Aviso do comando: ${escapeHtml(a.review_message)}</p>` : ""}
+            <div class="flex gap-2">
+                <button type="button" onclick="openActivityModal('${escapeHtml(a.id)}', false)" class="px-2.5 py-1 rounded bg-slate-800 text-blue-300 text-[10px] font-mono-tech">VER ENVIO</button>
+                ${a.status === "CORRECAO" ? `<button type="button" onclick="startActivityCorrection('${escapeHtml(a.id)}')" class="px-2.5 py-1 rounded bg-orange-600 text-white text-[10px] font-mono-tech">CORRIGIR E REENVIAR</button>` : ""}
+            </div>
+        </div>`;
+    }).join("") || `<p class="text-xs text-slate-500">Nenhuma atividade registrada ainda.</p>`;
+
+    const box = document.getElementById("prod-command-box");
+    box.classList.toggle("hidden", !prodData.comando);
+    if (prodData.comando) {
+        renderCommandQueue();
+        renderCommandMembers();
+        renderCommandRules();
+    } else {
+        ["prod-command-queue", "prod-command-members", "prod-command-rules"].forEach(id => document.getElementById(id).innerHTML = "");
+    }
+};
+
+window.renderCommandQueue = function() {
+    const filter = document.getElementById("prod-queue-filter").value;
+    const list = (prodData?.fila || []).filter(a => filter === "TODAS" || a.status === filter);
+    document.getElementById("prod-command-queue").innerHTML = list.map(a => {
+        const st = prodStatus(a.status);
+        return `
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0">
+                <p class="text-xs font-bold text-white">${escapeHtml(a.membro_nome || "Membro")} <span class="font-mono-tech text-blue-400">@${escapeHtml(a.membro_usuario || "?")}</span></p>
+                <p class="text-xs text-slate-300">${escapeHtml(a.title)}</p>
+                <p class="text-[10px] font-mono-tech text-slate-500">${escapeHtml(a.categoria || "")} • ${escapeHtml(prodDate(a.created_at))} • <span class="${st.css}">${st.label}</span></p>
+            </div>
+            <button type="button" onclick="openActivityModal('${escapeHtml(a.id)}', true)" class="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-mono-tech">ABRIR E AVALIAR</button>
+        </div>`;
+    }).join("") || `<p class="text-xs text-slate-500">Nenhuma tarefa neste filtro.</p>`;
+};
+
+function renderCommandMembers() {
+    document.getElementById("prod-command-members").innerHTML = (prodData.membros || []).map(m => `
+        <tr class="border-t border-slate-800">
+            <td class="py-2 pr-2"><span class="text-white font-bold">${escapeHtml(m.nome)}</span> <span class="text-blue-400 font-mono-tech">@${escapeHtml(m.usuario)}</span></td>
+            <td class="py-2 pr-2 font-mono-tech">${m.aprovadas}</td>
+            <td class="py-2 pr-2 font-mono-tech text-amber-300">${m.rep}</td>
+            <td class="py-2 pr-2"><div class="flex gap-1">
+                <input type="number" min="0" step="0.01" id="base-${escapeHtml(m.id)}" value="${Number(m.base)}" class="${prodInput} w-24">
+                <button type="button" onclick="saveBaseSalary('${escapeHtml(m.id)}')" class="px-2 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">SALVAR</button>
+            </div></td>
+            <td class="py-2 pr-2 font-mono-tech text-emerald-300">${prodMoney(m.bonus)}</td>
+            <td class="py-2 font-mono-tech text-white font-bold">${prodMoney(m.total)}</td>
+        </tr>`).join("");
+}
+
+function renderCommandRules() {
+    const row = (c) => {
+        const key = c ? escapeHtml(c.id) : "nova";
+        return `
+        <div class="flex flex-wrap items-center gap-2 bg-slate-950 p-2 rounded-lg border border-slate-800">
+            <input type="text" id="rule-name-${key}" value="${escapeHtml(c?.label || "")}" placeholder="Nova categoria" class="${prodInput} flex-1 min-w-[140px]">
+            <label class="text-[10px] text-slate-400">REP <input type="number" min="0" id="rule-rep-${key}" value="${c?.rep_points ?? 0}" class="${prodInput} w-16"></label>
+            <label class="text-[10px] text-slate-400">R$ <input type="number" min="0" step="0.01" id="rule-sal-${key}" value="${c?.salary_bonus ?? 0}" class="${prodInput} w-24"></label>
+            <button type="button" onclick="updateCategoryValuesCommand('${key}')" class="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">${c ? "SALVAR" : "ADICIONAR"}</button>
+        </div>`;
+    };
+    document.getElementById("prod-command-rules").innerHTML = prodData.categorias.map(row).join("") + row(null);
+}
+
+window.updateCategoryValuesCommand = async function(key) {
+    const res = await prodRpc("sentinel_salvar_categoria", {
+        p_id: key === "nova" ? null : key,
+        p_nome: document.getElementById(`rule-name-${key}`).value.trim(),
+        p_rep: parseInt(document.getElementById(`rule-rep-${key}`).value, 10) || 0,
+        p_valor: parseFloat(document.getElementById(`rule-sal-${key}`).value) || 0
+    });
+    if (!res.ok) return;
+    await loadProductivityArea();
+    showToast("Categoria salva.");
+};
+
+window.saveBaseSalary = async function(userId) {
+    const res = await prodRpc("sentinel_definir_salario", {
+        p_usuario: userId,
+        p_base: parseFloat(document.getElementById(`base-${userId}`).value) || 0
+    });
+    if (!res.ok) return;
+    await loadProductivityArea();
+    showToast("Salário-base atualizado.");
+};
+
+// ---- Janela de leitura do envio (membro) e de avaliação (comando) ----
+window.openActivityModal = async function(id, reviewing) {
+    const list = reviewing ? prodData?.fila : prodData?.minhas;
+    const a = (list || []).find(x => String(x.id) === id);
+    if (!a) return;
+    const st = prodStatus(a.status);
+    const own = a.agent_id === currentUserProfile.id;
+    const canReview = reviewing && prodData.comando && (!own || prodData.admin);
+
+    document.getElementById("activity-modal-body").innerHTML = `
+        <div>
+            <p class="text-[10px] font-mono-tech ${st.css}">${st.label}</p>
+            <h3 class="text-base font-bold text-white">${escapeHtml(a.title)}</h3>
+            <p class="text-xs text-slate-400">${reviewing ? `Enviado por <strong class="text-white">${escapeHtml(a.membro_nome || "Membro")}</strong> @${escapeHtml(a.membro_usuario || "?")} • ` : ""}${escapeHtml(prodDate(a.created_at))}</p>
+            <p class="text-xs font-mono-tech text-blue-300">${escapeHtml(a.categoria || "")} • vale ${a.categoria_rep ?? 0} REP e + ${prodMoney(a.categoria_valor)}</p>
+        </div>
+        <p class="text-sm text-slate-200 whitespace-pre-line bg-slate-950 border border-slate-800 rounded-lg p-3 break-words">${escapeHtml(a.description || "")}</p>
+        <div id="activity-modal-file" class="text-xs text-slate-400">Carregando comprovante...</div>
+        ${a.ocr_extracted_text ? `<details class="text-xs text-slate-400"><summary class="cursor-pointer">Texto lido na imagem</summary><p class="mt-1">${escapeHtml(a.ocr_extracted_text)}</p></details>` : ""}
+        ${a.review_message ? `<p class="text-xs text-orange-200 bg-orange-950/40 rounded p-2 whitespace-pre-line">Último aviso: ${escapeHtml(a.review_message)}</p>` : ""}
+        ${canReview ? `
+            <textarea id="activity-review-msg" rows="3" placeholder="Mensagem de aviso ao membro (obrigatória para pedir correção)" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></textarea>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono-tech">
+                <button type="button" onclick="reviewActivity('${escapeHtml(a.id)}', 'VISTO_APROVADO')" class="py-2 rounded-lg bg-emerald-600 text-white">MARCAR COMO CORRETA</button>
+                <button type="button" onclick="reviewActivity('${escapeHtml(a.id)}', 'CORRECAO')" class="py-2 rounded-lg bg-orange-600 text-white">PEDIR CORREÇÃO</button>
+                <button type="button" onclick="reviewActivity('${escapeHtml(a.id)}', 'RECUSADA')" class="py-2 rounded-lg bg-red-700 text-white">MARCAR INVÁLIDA</button>
+            </div>` : (reviewing ? `<p class="text-xs text-amber-300">Este envio é seu: outro líder ou a Admin Suprema precisa avaliar.</p>` : "")}
+    `;
+    const modal = document.getElementById("activity-modal");
+    modal.dataset.activity = id;
+    modal.classList.remove("hidden");
+
+    const fileBox = document.getElementById("activity-modal-file");
+    if (!a.evidence_path) { fileBox.textContent = "Sem arquivo anexado."; return; }
+    const { data, error } = await sbClient.storage.from(EVIDENCE_BUCKET).createSignedUrl(a.evidence_path, 600);
+    if (modal.dataset.activity !== id) return;
+    if (error || !data?.signedUrl) { fileBox.textContent = `Não foi possível abrir o arquivo: ${error?.message || "sem acesso"}`; return; }
+    const url = escapeHtml(data.signedUrl);
+    fileBox.innerHTML = `
+        ${/^image\//.test(a.evidence_mime || "") ? `<img src="${url}" alt="Comprovante" class="max-h-[45vh] w-full object-contain rounded-lg border border-slate-700 bg-slate-950">` : ""}
+        <a href="${url}" target="_blank" rel="noopener noreferrer" class="text-blue-400 underline block mt-1">Abrir arquivo: ${escapeHtml(a.evidence_name || "comprovante")}</a>`;
+};
+
+window.closeActivityModal = function() {
+    document.getElementById("activity-modal").classList.add("hidden");
+};
+
+window.reviewActivity = async function(id, decision) {
+    const message = document.getElementById("activity-review-msg").value.trim();
+    if (decision === "CORRECAO" && !message) {
+        showToast("Escreva o que precisa ser corrigido.");
         return;
     }
-    badge.textContent = `${cat.label}: vale ${cat.rep_points} REP e +R$ ${Number(cat.salary_bonus).toFixed(2)} após visto do comando`;
+    const res = await prodRpc("sentinel_avaliar_tarefa", { p_id: id, p_decisao: decision, p_mensagem: message || null });
+    if (!res.ok) return;
+    closeActivityModal();
+    await loadProductivityArea();
+    showToast(decision === "VISTO_APROVADO" ? "Tarefa correta: REP e valor somados ao membro."
+        : decision === "CORRECAO" ? "Tarefa devolvida para correção." : "Tarefa marcada como inválida.");
+};
+
+// ---- Envio e reenvio pelo membro ----
+window.startActivityCorrection = function(id) {
+    const a = prodData?.minhas.find(x => String(x.id) === id);
+    if (!a) return;
+    prodEditingId = id;
+    document.getElementById("prod-cat-select").value = a.category_id;
+    document.getElementById("prod-act-title").value = a.title || "";
+    document.getElementById("prod-act-desc").value = a.description || "";
+    document.getElementById("prod-act-file").required = false;
+    document.getElementById("prod-form-title").textContent = "Corrigir atividade devolvida";
+    document.getElementById("btn-prod-add").textContent = "REENVIAR PARA ANÁLISE";
+    document.getElementById("btn-prod-cancel").classList.remove("hidden");
+    renderSelectedItemLiveValue();
+    document.getElementById("prod-form-title").scrollIntoView({ behavior: "smooth" });
+};
+
+window.cancelActivityCorrection = function() {
+    prodEditingId = null;
+    document.getElementById("prod-form").reset();
+    document.getElementById("prod-act-file").required = true;
+    document.getElementById("prod-form-title").textContent = "Registrar Atividade Realizada";
+    document.getElementById("btn-prod-add").textContent = "ENVIAR PARA PRODUTIVIDADE";
+    document.getElementById("btn-prod-cancel").classList.add("hidden");
+    renderSelectedItemLiveValue();
 };
 
 window.handleMemberAddActivity = async function(e) {
     e.preventDefault();
     const btn = document.getElementById("btn-prod-add");
-    const file = document.getElementById("prod-act-file")?.files?.[0];
-    if (!file || !["image/png", "image/jpeg"].includes(file.type)) {
+    const file = document.getElementById("prod-act-file").files?.[0];
+    if ((!file && !prodEditingId) || (file && !["image/png", "image/jpeg"].includes(file.type))) {
         showToast("É obrigatório anexar imagem PNG ou JPG.");
         return;
     }
 
     btn.disabled = true;
     try {
-        let ocrText = "Anexo conferido visualmente.";
-        if (typeof Tesseract !== "undefined") {
-            try {
-                const res = await Tesseract.recognize(file, "por+eng");
-                ocrText = (res?.data?.text || "").trim().replace(/\s+/g, " ").slice(0, 500) || ocrText;
-            } catch (_) {}
+        let path = null;
+        let ocrText = null;
+        if (file) {
+            ocrText = "Anexo conferido visualmente.";
+            if (typeof Tesseract !== "undefined") {
+                try {
+                    const res = await Tesseract.recognize(file, "por+eng");
+                    ocrText = (res?.data?.text || "").trim().replace(/\s+/g, " ").slice(0, 500) || ocrText;
+                } catch (_) {}
+            }
+            path = `activities/${currentUserProfile.id}/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+            const { error: upErr } = await sbClient.storage.from(EVIDENCE_BUCKET).upload(path, file);
+            if (upErr) { showToast(`Erro no anexo: ${upErr.message}`); return; }
         }
 
-        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-        const storagePath = `activities/${currentUserProfile.id}/${Date.now()}_${safeName}`;
-        const { error: upErr } = await sbClient.storage.from(EVIDENCE_BUCKET).upload(storagePath, file);
-        if (upErr) { showToast(upErr.message); return; }
-
-        const { error } = await sbClient.from("agent_activities").insert({
-            agent_id: currentUserProfile.id,
-            category_id: document.getElementById("prod-cat-select").value,
-            title: document.getElementById("prod-act-title").value.trim(),
-            description: document.getElementById("prod-act-desc").value.trim(),
-            evidence_path: storagePath,
-            evidence_name: file.name,
-            evidence_mime: file.type,
-            ocr_extracted_text: ocrText,
-            status: "PENDENTE"
+        const res = await prodRpc("sentinel_enviar_tarefa", {
+            p_id: prodEditingId,
+            p_categoria: document.getElementById("prod-cat-select").value,
+            p_titulo: document.getElementById("prod-act-title").value.trim(),
+            p_descricao: document.getElementById("prod-act-desc").value.trim(),
+            p_caminho: path,
+            p_nome: file?.name || null,
+            p_mime: file?.type || null,
+            p_ocr: ocrText
         });
-
-        if (error) { showToast(error.message); return; }
-        e.target.reset();
+        if (!res.ok) return;
+        cancelActivityCorrection();
         await loadProductivityArea();
-        showToast("Atividade enviada direto para a área de Produtividade!");
+        showToast("Atividade enviada para análise do comando!");
     } finally {
         btn.disabled = false;
     }
 };
 
-window.loadProductivityArea = async function() {
-    if (!currentUserProfile?.id) return;
-    const canCmd = isCommandAuthority();
+// ---- REP e salário no "Meu Perfil" (somente o próprio usuário) ----
+function renderProfileProductivity(r) {
+    const box = document.getElementById("profile-prod-box");
+    if (!box) return;
+    box.classList.remove("hidden");
+    document.getElementById("profile-prod-rep").textContent = `${r.rep} REP`;
+    document.getElementById("profile-prod-count").textContent = r.aprovadas;
+    document.getElementById("profile-prod-salary").textContent = prodMoney(r.total);
+}
 
-    const cmdBox = document.getElementById("prod-command-box");
-    if (cmdBox) {
-        cmdBox.classList.toggle("hidden", !canCmd);
-        cmdBox.classList.toggle("grid", canCmd);
-    }
-
-    const [catsRes, mineRes, profRes] = await Promise.all([
-        sbClient.from("activity_categories_config").select("*").eq("active", true).order("rep_points", { ascending: true }),
-        sbClient.from("agent_activities").select("*, activity_categories_config(label, rep_points, salary_bonus)").eq("agent_id", currentUserProfile.id).order("created_at", { ascending: false }),
-        sbClient.from("profiles").select("total_rep, base_salary").eq("id", currentUserProfile.id).single()
-    ]);
-
-    activityCategoriesCache = catsRes.data || [];
-    myActivitiesCache = mineRes.data || [];
-
-    // Tabela em tempo real do valor de cada item
-    const liveTable = document.getElementById("prod-live-values-table");
-    if (liveTable) {
-        liveTable.innerHTML = activityCategoriesCache.map(c => `
-            <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5">
-                <p class="font-bold text-white truncate">${escapeHtml(c.label)}</p>
-                <p class="font-mono-tech text-[11px] text-amber-300 mt-0.5">${c.rep_points} REP • +R$ ${Number(c.salary_bonus).toFixed(2)}</p>
-            </div>
-        `).join("");
-    }
-
-    const sel = document.getElementById("prod-cat-select");
-    if (sel) {
-        sel.innerHTML = activityCategoriesCache.map(c =>
-            `<option value="${c.id}">${escapeHtml(c.label)} (${c.rep_points} REP / +R$ ${Number(c.salary_bonus).toFixed(2)})</option>`
-        ).join("");
-        renderSelectedItemLiveValue();
-    }
-
-    const baseSalary = Number(profRes.data?.base_salary || 0);
-    const totalRep = Number(profRes.data?.total_rep || 0);
-    const approvedBonus = myActivitiesCache
-        .filter(a => a.status === "VISTO_APROVADO")
-        .reduce((sum, a) => sum + Number(a.bonus_awarded || 0), 0);
-
-    document.getElementById("prod-kpi-rep").textContent = `${totalRep} REP`;
-    document.getElementById("prod-kpi-base").textContent = `R$ ${baseSalary.toFixed(2)}`;
-    document.getElementById("prod-kpi-bonus").textContent = `+ R$ ${approvedBonus.toFixed(2)}`;
-    document.getElementById("prod-kpi-total").textContent = `R$ ${(baseSalary + approvedBonus).toFixed(2)}`;
-
-    document.getElementById("prod-my-list").innerHTML = myActivitiesCache.length
-        ? myActivitiesCache.map(a => `
-            <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-1">
-                <div class="flex justify-between text-xs">
-                    <span class="font-bold text-white">${escapeHtml(a.title)}</span>
-                    <span class="font-mono-tech ${a.status === "VISTO_APROVADO" ? "text-emerald-400" : "text-amber-300"}">${escapeHtml(a.status)}</span>
-                </div>
-                <p class="text-[11px] font-mono-tech text-blue-300">${escapeHtml(a.activity_categories_config?.label || "")} • +${a.rep_awarded} REP | +R$ ${Number(a.bonus_awarded).toFixed(2)}</p>
-                <p class="text-xs text-slate-300">${escapeHtml(a.description)}</p>
-            </div>
-        `).join("")
-        : `<p class="text-xs text-slate-500">Nenhuma atividade registrada ainda.</p>`;
-
-    // Apenas Admin Suprema e Líderes veem controles de alterar valores e marcar como visto
-    if (canCmd) {
-        if (typeof refreshProfilesDirectory === "function") await refreshProfilesDirectory(false);
-        const { data: allActs } = await sbClient
-            .from("agent_activities")
-            .select("*, activity_categories_config(label, rep_points, salary_bonus)")
-            .order("created_at", { ascending: false });
-        commandActivitiesCache = allActs || [];
-
-        document.getElementById("prod-command-queue").innerHTML = commandActivitiesCache.map(a => {
-            const author = typeof allProfilesMap !== "undefined" ? allProfilesMap.get(a.agent_id) : null;
-            const isSelf = a.agent_id === currentUserProfile.id;
-            return `
-                <div class="bg-slate-950 border border-slate-800 rounded-xl p-3.5 space-y-2">
-                    <div class="flex justify-between text-xs">
-                        <span class="font-bold text-white">@${escapeHtml(author?.username || "membro")} • ${escapeHtml(a.title)}</span>
-                        <span class="font-mono-tech text-amber-300">${escapeHtml(a.status)}</span>
-                    </div>
-                    <p class="text-xs text-slate-300">${escapeHtml(a.description)}</p>
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                        <button type="button" onclick="downloadStorageFile('${EVIDENCE_BUCKET}', '${escapeHtml(a.evidence_path)}', '${escapeHtml(a.evidence_name)}')"
-                            class="px-2.5 py-1 rounded bg-slate-800 text-blue-300 text-[10px] font-mono-tech">COMPROVANTE</button>
-                        ${a.status === "PENDENTE" && !isSelf ? `
-                            <div class="flex gap-2">
-                                <button type="button" onclick="markActivityAsSeen('${a.id}', 'VISTO_APROVADO')"
-                                    class="px-2.5 py-1 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">MARCAR COMO VISTO (+GANHO)</button>
-                                <button type="button" onclick="markActivityAsSeen('${a.id}', 'RECUSADA')"
-                                    class="px-2.5 py-1 rounded bg-red-700 text-white text-[10px] font-mono-tech">RECUSAR</button>
-                            </div>
-                        ` : `<span class="text-[10px] font-mono-tech text-slate-500">${isSelf ? "Próprio registro" : "Conferido"}</span>`}
-                    </div>
-                </div>
-            `;
-        }).join("");
-
-        document.getElementById("prod-command-rules").innerHTML = activityCategoriesCache.map(c => `
-            <div class="flex items-center gap-2 bg-slate-950 p-2 rounded-lg border border-slate-800 text-xs">
-                <span class="flex-1 text-white truncate">${escapeHtml(c.label)}</span>
-                <input type="number" id="rule-rep-${c.id}" value="${c.rep_points}" class="w-16 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-amber-300 font-mono-tech">
-                <input type="number" step="0.01" id="rule-sal-${c.id}" value="${c.salary_bonus}" class="w-20 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-emerald-300 font-mono-tech">
-                <button type="button" onclick="updateCategoryValuesCommand('${c.id}')" class="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">SALVAR</button>
-            </div>
-        `).join("");
-    }
-};
-
-window.markActivityAsSeen = async function(actId, newStatus) {
-    if (!isCommandAuthority()) {
-        showToast("Apenas Admin Suprema e Líderes podem marcar como visto.");
-        return;
-    }
-    const { error } = await sbClient.from("agent_activities").update({
-        status: newStatus,
-        reviewed_by: currentUserProfile.id,
-        reviewed_at: new Date().toISOString()
-    }).eq("id", actId);
-
-    if (error) { showToast(error.message); return; }
-    await loadProductivityArea();
-    showToast("Status atualizado e ganho calculado automaticamente!");
-};
-
-window.updateCategoryValuesCommand = async function(catId) {
-    if (!isCommandAuthority()) {
-        showToast("Apenas Admin Suprema e Líderes podem alterar REP e valores.");
-        return;
-    }
-    const repVal = parseInt(document.getElementById(`rule-rep-${catId}`).value, 10) || 0;
-    const salVal = parseFloat(document.getElementById(`rule-sal-${catId}`).value) || 0;
-    const { error } = await sbClient.from("activity_categories_config").update({
-        rep_points: repVal,
-        salary_bonus: salVal,
-        updated_by: currentUserProfile.id,
-        updated_at: new Date().toISOString()
-    }).eq("id", catId);
-
-    if (error) { showToast(error.message); return; }
-    await loadProductivityArea();
-    showToast("REP e acréscimo salarial atualizados!");
-};
+async function loadOwnProductivitySummary() {
+    document.getElementById("profile-prod-box")?.classList.add("hidden");
+    if (!isAgentAccount()) return;
+    const { data } = await sbClient.rpc("sentinel_produtividade");
+    if (data?.resumo) renderProfileProductivity(data.resumo);
+}
 
 // ----------------------------------------------------------------------------
 // 5. BOLETINS DE OCORRÊNCIA (ANÔNIMO "+" vs NOME + LINK PERFIL; SÓ AGENTES VÊM)
@@ -5678,19 +5824,16 @@ window.handleRegisterOccurrence = async function(e) {
             uploadedPaths.push({ name: f.name, path });
         }
 
-        const protocol = `BO-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
-        const { error } = await sbClient.from("citizen_occurrences").insert({
-            protocol_number: protocol,
-            reporter_id: isAnonymous ? null : currentUserProfile.id,
-            reporter_profile_type: currentUserProfile.account_type || "agent",
-            is_anonymous: isAnonymous,
-            reporter_name: reporterName,
-            community_profile_url: communityUrl,
-            incident_type: incidentType,
-            incident_location: incidentLocation,
-            narrative,
-            attachment_paths: uploadedPaths,
-            status: "AGUARDANDO AGENTES"
+        const { data: protocol, error } = await sbClient.rpc("sentinel_registrar_boletim", {
+            p_dados: {
+                is_anonymous: isAnonymous,
+                reporter_name: reporterName,
+                community_profile_url: communityUrl,
+                incident_type: incidentType,
+                incident_location: incidentLocation,
+                narrative,
+                attachment_paths: uploadedPaths
+            }
         });
 
         if (error) { showToast(`Erro ao registrar boletim: ${error.message}`); return; }
