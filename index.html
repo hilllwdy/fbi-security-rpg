@@ -1860,6 +1860,11 @@
                 return;
             }
 
+            if (tab === "judicial" && canUseJudicial()) {
+                await openCustomTab("workspace-judicial");
+                await loadNotifications();
+                return;
+            }
             if (currentUserProfile && !isAgentAccount() && tab !== "profile" && tab !== "support") {
                 showToast("Área exclusiva dos agentes.");
                 return;
@@ -1869,6 +1874,13 @@
                 await openCustomTab("workspace-productivity");
                 return;
             }
+
+            if (tab === "bo") {
+                await openCustomTab("workspace-citizen-occurrences");
+                return;
+            }
+            document.querySelectorAll("#workspace-productivity, #workspace-citizen-occurrences, #workspace-judicial")
+                .forEach(panel => panel.classList.add("hidden"));
 
             const allTabs = ["dossiers", "occurrences", "fbidocs", "chat", "comms", "arsenal", "profile", "support", "adm", "leader"];
             allTabs.forEach(t => {
@@ -4955,7 +4967,7 @@
             // Cidadãos, advogados, promotores e juízes não carregam as ferramentas dos agentes.
             if (!isAgent) {
                 await loadNotifications();
-                await openCustomTab("workspace-citizen-occurrences");
+                await openCustomTab(canUseJudicial() ? "workspace-judicial" : "workspace-citizen-occurrences");
                 setDbStatus("SUPABASE: CONECTADO", true);
                 lucide.createIcons();
                 return;
@@ -5039,7 +5051,6 @@ const EXTERNAL_AREAS = {
     judge:      { label: "Juiz",     area: "Área do Juiz (Judiciário)" }
 };
 
-let citizenOccurrencesCache = [];
 
 function initSentinelSystem() {
     injectExternalAuthForms();
@@ -5227,6 +5238,8 @@ function applyAccessByAccountType() {
     ["nav-dossiers", "nav-occurrences", "nav-fbidocs", "nav-arsenal", "nav-chat", "nav-comms", "nav-productivity"].forEach(id => {
         document.getElementById(id)?.classList.toggle("hidden", !isAg);
     });
+    document.getElementById("nav-judicial")?.classList.toggle("hidden", !canUseJudicial());
+    resetJudicialArea(); // não deixa dados da sessão anterior na tela
 }
 
 // ----------------------------------------------------------------------------
@@ -5254,6 +5267,7 @@ function bindStrictTabIsolation() {
 
         const customPanelMap = {
             "nav-productivity": "workspace-productivity",
+            "nav-judicial": "workspace-judicial",
             "nav-citizen-occurrences": "workspace-citizen-occurrences",
             "nav-defense-portal": "workspace-defense-portal",
             "nav-prosecutor-portal": "workspace-prosecutor-portal",
@@ -5283,6 +5297,7 @@ function bindStrictTabIsolation() {
 window.openCustomTab = async function(panelId) {
     showSinglePanel(panelId);
     if (panelId === "workspace-productivity") await loadProductivityArea();
+    if (panelId === "workspace-judicial") await loadJudicialArea();
     if (panelId === "workspace-citizen-occurrences") await loadOccurrencesArea();
     if (typeof lucide !== "undefined") lucide.createIcons();
 };
@@ -5299,6 +5314,10 @@ function injectDedicatedTabsAndPanels() {
         <button type="button" id="nav-productivity"
             class="w-auto lg:w-full text-left px-3 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-900/70 flex items-center gap-2 transition">
             <i data-lucide="trending-up" class="w-4 h-4 shrink-0 text-amber-400"></i> <span>PRODUTIVIDADE</span>
+        </button>
+        <button type="button" id="nav-judicial"
+            class="w-auto lg:w-full text-left px-3 py-2 rounded-xl text-amber-200 hover:bg-slate-900/70 flex items-center gap-2 transition">
+            <i data-lucide="gavel" class="w-4 h-4 shrink-0 text-amber-400"></i> <span>ÁREA JUDICIAL</span>
         </button>
         <button type="button" id="nav-citizen-occurrences"
             class="w-auto lg:w-full text-left px-3 py-2 rounded-xl text-blue-300 hover:bg-slate-900/70 flex items-center gap-2 transition">
@@ -5420,6 +5439,37 @@ function injectDedicatedTabsAndPanels() {
             </section>
         </main>
 
+        <!-- ABA: ÁREA JUDICIAL -->
+        <main id="workspace-judicial" class="hidden flex-1 w-full p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <section class="lg:col-span-4 glass-panel rounded-2xl p-4 border border-slate-800 space-y-3 h-fit">
+                <div class="flex items-center justify-between gap-2">
+                    <h2 class="text-sm font-bold text-white uppercase">Área Judicial</h2>
+                    <button type="button" onclick="loadJudicialArea()" class="px-3 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono-tech text-white">ATUALIZAR</button>
+                </div>
+                <p id="jud-command-note" class="hidden text-[11px] font-mono-tech text-amber-300">Comando: você pode consultar todos os processos.</p>
+                <details class="bg-slate-950/90 border border-slate-800 rounded-xl p-3">
+                    <summary class="text-xs font-mono-tech text-emerald-300 cursor-pointer">+ REGISTRAR PROCESSO</summary>
+                    <form id="jud-new-form" onsubmit="createJudicialCase(event)" class="space-y-2 pt-2">
+                        <input id="jud-new-title" required placeholder="Título do caso" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white">
+                        <select id="jud-new-class" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white">
+                            <option>Inquérito Policial</option><option>Ação Penal</option><option>Medida Cautelar</option>
+                            <option>Habeas Corpus</option><option>Ação Cível</option><option>Outro</option>
+                        </select>
+                        <div id="jud-new-side-box" class="hidden">
+                            <label class="block text-[10px] font-mono-tech text-slate-400">Você representa
+                                <select id="jud-new-side" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"><option value="DEFESA">Defesa</option><option value="VITIMA">Vítima / Assistência</option></select>
+                            </label>
+                        </div>
+                        <textarea id="jud-new-summary" rows="3" placeholder="Resumo (visível a todos os participantes)" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"></textarea>
+                        <button type="submit" class="w-full accent-btn text-white py-2 rounded-lg text-xs font-mono-tech">REGISTRAR</button>
+                    </form>
+                </details>
+                <input id="jud-search" oninput="renderJudicialList()" placeholder="Buscar número ou título" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white">
+                <div id="jud-list" class="space-y-2 max-h-[560px] overflow-y-auto"></div>
+            </section>
+            <section id="jud-detail" class="lg:col-span-8 glass-panel rounded-2xl p-5 border border-slate-800 space-y-4 h-fit min-w-0"></section>
+        </main>
+
         <!-- ABA: BOLETINS DE OCORRÊNCIA -->
         <main id="workspace-citizen-occurrences" class="hidden flex-1 w-full p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
             <section class="lg:col-span-5 glass-panel rounded-2xl p-5 border border-slate-800 space-y-4 h-fit">
@@ -5464,8 +5514,14 @@ function injectDedicatedTabsAndPanels() {
             </section>
 
             <section class="lg:col-span-7 glass-panel rounded-2xl p-5 border border-slate-800 space-y-4">
-                <div class="flex items-center justify-between">
+                <div class="flex flex-wrap items-center justify-between gap-2">
                     <h2 class="text-sm font-bold text-white uppercase">Boletins Registrados (Acesso Restrito aos Agentes)</h2>
+                    <select id="bo-filter" onchange="renderBoFeed()" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white">
+                        <option value="ABERTOS">Em aberto</option>
+                        <option value="FILA">Aguardando agente</option>
+                        <option value="MEUS">Sob minha responsabilidade</option>
+                        <option value="TODOS">Todos</option>
+                    </select>
                     <button type="button" onclick="loadOccurrencesArea()" class="px-3 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono-tech text-white">ATUALIZAR</button>
                 </div>
                 <div id="bo-agents-feed" class="space-y-3 max-h-[600px] overflow-y-auto"></div>
@@ -5846,54 +5902,422 @@ window.handleRegisterOccurrence = async function(e) {
     }
 };
 
-window.loadOccurrencesArea = async function() {
-    const feedEl = document.getElementById("bo-agents-feed");
-    if (!feedEl) return;
+// ----------------------------------------------------------------------------
+// 6. ATENDIMENTO DOS BOLETINS (agentes)
+// ----------------------------------------------------------------------------
+let boData = null;
+const SEL = "w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white";
+const BTN = "px-3 py-1.5 rounded-lg text-white text-[11px] font-mono-tech";
+const BO_FINAL = ["CONCLUÍDO", "ARQUIVADO"];
 
-    if (!isAgentAccount()) {
-        feedEl.innerHTML = `
-            <div class="bg-slate-950 border border-amber-500/30 rounded-xl p-4 text-xs font-mono-tech text-amber-200">
-                Os boletins enviados são visualizados e acompanhados somente pelos agentes da corporação.
-            </div>
-        `;
-        return;
-    }
+const options = (list, selected) => list.map(([v, l]) =>
+    `<option value="${escapeHtml(v)}" ${v === selected ? "selected" : ""}>${escapeHtml(l)}</option>`).join("");
+const same = list => list.map(v => [v, v]);
 
-    const { data, error } = await sbClient
-        .from("citizen_occurrences")
-        .select("*")
-        .order("created_at", { ascending: false });
-
+async function areaRpc(name, params) {
+    const { data, error } = await sbClient.rpc(name, params);
     if (error) {
-        feedEl.innerHTML = `<p class="text-xs text-red-400">Erro ao carregar boletins: ${escapeHtml(error.message)}</p>`;
+        const missing = /could not find the function|schema cache/i.test(error.message);
+        showToast(missing ? "Banco desatualizado: rode o supabase_judicial.sql no SQL Editor do Supabase." : error.message);
+        return { ok: false };
+    }
+    return { ok: true, data };
+}
+
+function openSentinelModal(html) {
+    const modal = document.getElementById("activity-modal");
+    modal.dataset.activity = "";
+    document.getElementById("activity-modal-body").innerHTML = html;
+    modal.classList.remove("hidden");
+}
+
+// Preenche os links temporários (10 min) dos anexos marcados com data-file.
+async function loadSignedFiles(root) {
+    for (const el of root.querySelectorAll("[data-file]")) {
+        const { data, error } = await sbClient.storage.from(EVIDENCE_BUCKET).createSignedUrl(el.dataset.file, 600);
+        el.innerHTML = (error || !data?.signedUrl)
+            ? `<span class="text-red-400">${escapeHtml(el.dataset.name)}: sem acesso</span>`
+            : `<a href="${escapeHtml(data.signedUrl)}" target="_blank" rel="noopener noreferrer" class="text-blue-400 underline">Abrir: ${escapeHtml(el.dataset.name)}</a>`;
+    }
+}
+
+const fileSlot = (path, name) =>
+    `<div class="text-xs text-slate-500" data-file="${escapeHtml(path)}" data-name="${escapeHtml(name || "anexo")}">Carregando anexo...</div>`;
+
+function boAttachments(o) {
+    return (Array.isArray(o.attachment_paths) ? o.attachment_paths : []).map(x => {
+        if (typeof x !== "string") return x;
+        try { return JSON.parse(x); } catch (_) { return { path: x, name: x.split("/").pop() }; }
+    }).filter(x => x?.path);
+}
+
+const boReporter = o => o.is_anonymous ? "+ DENÚNCIA ANÔNIMA" : (o.reporter_name || "Pessoa não informada");
+
+window.loadOccurrencesArea = async function() {
+    const feed = document.getElementById("bo-agents-feed");
+    if (!feed) return;
+    const filter = document.getElementById("bo-filter");
+    filter.classList.toggle("hidden", !isAgentAccount());
+    if (!isAgentAccount()) {
+        boData = null;
+        feed.innerHTML = `<div class="bg-slate-950 border border-amber-500/30 rounded-xl p-4 text-xs font-mono-tech text-amber-200">
+            Os boletins enviados são visualizados e acompanhados somente pelos agentes da corporação.</div>`;
         return;
     }
+    const res = await areaRpc("sentinel_bo_listar");
+    if (!res.ok) return;
+    boData = res.data;
+    renderBoFeed();
+};
 
-    citizenOccurrencesCache = data || [];
-    feedEl.innerHTML = citizenOccurrencesCache.length
-        ? citizenOccurrencesCache.map(o => {
-            const anonBadge = o.is_anonymous
-                ? `<span class="px-2 py-0.5 rounded bg-amber-950 text-amber-300 font-mono-tech text-[10px] font-bold">+ DENÚNCIA ANÔNIMA</span>`
-                : `<span class="text-xs font-bold text-emerald-300">${escapeHtml(o.reporter_name || "Pessoa não informada")}</span>`;
+window.renderBoFeed = function() {
+    if (!boData) return;
+    const mode = document.getElementById("bo-filter").value;
+    const list = boData.boletins.filter(o =>
+        mode === "TODOS" ||
+        (mode === "FILA" && !o.responsavel_id && !BO_FINAL.includes(o.status)) ||
+        (mode === "MEUS" && o.responsavel_id === currentUserProfile.id) ||
+        (mode === "ABERTOS" && !BO_FINAL.includes(o.status)));
 
-            const profileLinkHtml = (!o.is_anonymous && /^https?:\/\//i.test(o.community_profile_url || ""))
-                ? `<a href="${escapeHtml(o.community_profile_url)}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-mono-tech text-blue-400 underline block">Perfil na Comunidade: ${escapeHtml(o.community_profile_url)}</a>`
-                : "";
+    document.getElementById("bo-agents-feed").innerHTML = list.map(o => `
+        <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-4 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono-tech">
+                <span class="text-amber-300 font-bold">${escapeHtml(o.protocol_number)} • ${escapeHtml(o.status)}</span>
+                <span class="${o.is_anonymous ? "text-amber-300" : "text-emerald-300"}">${escapeHtml(boReporter(o))}</span>
+            </div>
+            <p class="text-sm font-bold text-white">Ocorrência: ${escapeHtml(o.incident_type)}</p>
+            <p class="text-xs font-mono-tech text-slate-300">Local: ${escapeHtml(o.incident_location)}</p>
+            <p class="text-[11px] font-mono-tech text-blue-300">Responsável: ${o.responsavel_id ? escapeHtml(`${o.responsavel_nome || ""} @${o.responsavel_usuario || "?"}`) : "aguardando agente"} • ${o.movimentos.length} lançamento(s)</p>
+            <div class="flex gap-2">
+                ${!o.responsavel_id && !BO_FINAL.includes(o.status) ? `<button type="button" onclick="acceptBulletin('${escapeHtml(o.id)}')" class="${BTN} bg-emerald-600">ACEITAR BOLETIM</button>` : ""}
+                <button type="button" onclick="openBulletin('${escapeHtml(o.id)}')" class="${BTN} bg-blue-600">ABRIR</button>
+            </div>
+        </div>`).join("") || `<p class="text-xs font-mono-tech text-slate-500">Nenhum boletim neste filtro.</p>`;
+};
 
-            return `
-                <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-4 space-y-2">
-                    <div class="flex items-center justify-between text-xs font-mono-tech">
-                        <span class="text-amber-300 font-bold">${escapeHtml(o.protocol_number)} • ${escapeHtml(o.status)}</span>
-                        ${anonBadge}
+async function afterBulletinChange(id, message) {
+    await loadOccurrencesArea();
+    openBulletin(String(id));
+    showToast(message);
+}
+
+window.acceptBulletin = async function(id) {
+    const res = await areaRpc("sentinel_bo_aceitar", { p_id: id });
+    if (res.ok) await afterBulletinChange(id, "Boletim aceito. Você é o responsável.");
+    else await loadOccurrencesArea();
+};
+
+window.openBulletin = function(id) {
+    const o = boData?.boletins.find(x => String(x.id) === id);
+    if (!o) return;
+    const key = escapeHtml(o.id);
+    const canMove = boData.comando || o.responsavel_id === currentUserProfile.id;
+    const link = /^https?:\/\//i.test(o.community_profile_url || "") ? o.community_profile_url : null;
+    const forwarded = o.movimentos.some(m => m.tipo === "ENCAMINHAMENTO");
+
+    openSentinelModal(`
+        <p class="text-xs font-mono-tech text-amber-300">${escapeHtml(o.protocol_number)} • ${escapeHtml(o.status)}</p>
+        <h3 class="text-base font-bold text-white">${escapeHtml(o.incident_type)}</h3>
+        <p class="text-xs text-slate-300">Local: ${escapeHtml(o.incident_location)} • Comunicante: ${escapeHtml(boReporter(o))}</p>
+        ${link ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer" class="text-xs text-blue-400 underline">Perfil na comunidade</a>` : ""}
+        <p class="text-sm text-slate-200 whitespace-pre-line break-words bg-slate-950 border border-slate-800 rounded-lg p-3">${escapeHtml(o.narrative)}</p>
+        ${boAttachments(o).map(f => fileSlot(f.path, f.name)).join("")}
+        <p class="text-xs font-mono-tech text-slate-400">Responsável: ${o.responsavel_id ? escapeHtml(`${o.responsavel_nome || ""} @${o.responsavel_usuario || "?"}`) : "aguardando agente"}</p>
+        ${!o.responsavel_id && !BO_FINAL.includes(o.status) ? `<button type="button" onclick="acceptBulletin('${key}')" class="${BTN} bg-emerald-600">ACEITAR BOLETIM</button>` : ""}
+
+        <h4 class="text-xs font-mono-tech text-amber-300 uppercase">Histórico</h4>
+        <div class="space-y-2">${o.movimentos.map(m => `
+            <div class="border-l-2 border-blue-500/50 pl-3">
+                <p class="text-[10px] font-mono-tech text-slate-500">${escapeHtml(m.tipo)} • @${escapeHtml(m.autor_usuario || "?")} • ${escapeHtml(prodDate(m.created_at))}${m.status ? ` • ${escapeHtml(m.status)}` : ""}</p>
+                <p class="text-xs text-slate-200 whitespace-pre-line break-words">${escapeHtml(m.texto)}</p>
+            </div>`).join("") || `<p class="text-xs text-slate-500">Sem lançamentos.</p>`}</div>
+
+        ${canMove ? `
+        <div class="space-y-2 border-t border-slate-800 pt-3">
+            <div class="grid grid-cols-2 gap-2">
+                <select id="bo-mov-type" class="${SEL}">${options(same(["DESPACHO", "ANDAMENTO", "RESPOSTA", "DILIGÊNCIA"]))}</select>
+                <select id="bo-mov-status" class="${SEL}">${options([["", "Manter status atual"], ...same(["ACEITO", "EM ANDAMENTO", "AGUARDANDO DILIGÊNCIA", "CONCLUÍDO", "ARQUIVADO"])])}</select>
+            </div>
+            <textarea id="bo-mov-text" rows="4" placeholder="Texto do despacho, andamento ou resposta" class="${SEL}"></textarea>
+            <button type="button" onclick="addBulletinEntry('${key}')" class="${BTN} bg-blue-600">LANÇAR NO BOLETIM</button>
+            ${o.responsavel_id ? `<button type="button" onclick="assignBulletin('${key}', null)" class="${BTN} bg-slate-700">DEVOLVER À FILA</button>` : ""}
+            ${boData.comando ? `
+                <div class="flex gap-2"><select id="bo-assign" class="${SEL}">${options(boData.agentes.map(a => [a.id, `${a.nome} @${a.usuario}`]), o.responsavel_id)}</select>
+                <button type="button" onclick="assignBulletin('${key}', document.getElementById('bo-assign').value)" class="${BTN} bg-amber-600">ATRIBUIR</button></div>` : ""}
+            ${forwarded ? "" : `
+                <details class="bg-slate-950 border border-slate-800 rounded-lg p-2">
+                    <summary class="text-xs text-amber-300 cursor-pointer font-mono-tech">ENCAMINHAR AO JUDICIÁRIO</summary>
+                    <div class="space-y-2 pt-2">
+                        <input id="bo-case-title" value="${escapeHtml(`${o.incident_type} — ${o.protocol_number}`)}" class="${SEL}">
+                        <select id="bo-case-class" class="${SEL}">${options(same(JUD_CLASSES))}</select>
+                        <button type="button" onclick="forwardBulletin('${key}')" class="${BTN} bg-amber-600">CRIAR PROCESSO</button>
                     </div>
-                    <p class="text-sm font-bold text-white">Ocorrência: ${escapeHtml(o.incident_type)}</p>
-                    <p class="text-xs font-mono-tech text-slate-300">Local: ${escapeHtml(o.incident_location)}</p>
-                    ${profileLinkHtml}
-                    <p class="text-xs text-slate-300">${escapeHtml(o.narrative)}</p>
+                </details>`}
+        </div>` : ""}
+    `);
+    loadSignedFiles(document.getElementById("activity-modal-body"));
+};
+
+window.addBulletinEntry = async function(id) {
+    const res = await areaRpc("sentinel_bo_movimentar", {
+        p_id: id,
+        p_tipo: document.getElementById("bo-mov-type").value,
+        p_texto: document.getElementById("bo-mov-text").value.trim(),
+        p_status: document.getElementById("bo-mov-status").value || null
+    });
+    if (res.ok) await afterBulletinChange(id, "Lançamento registrado.");
+};
+
+window.assignBulletin = async function(id, agentId) {
+    const res = await areaRpc("sentinel_bo_atribuir", { p_id: id, p_agente: agentId });
+    if (res.ok) await afterBulletinChange(id, agentId ? "Boletim atribuído." : "Boletim devolvido à fila.");
+};
+
+window.forwardBulletin = async function(id) {
+    const res = await areaRpc("sentinel_jud_criar", {
+        p_titulo: document.getElementById("bo-case-title").value.trim(),
+        p_classe: document.getElementById("bo-case-class").value,
+        p_resumo: "Processo originado de boletim de ocorrência.",
+        p_lado: null,
+        p_bo: id
+    });
+    if (res.ok) await afterBulletinChange(id, "Processo criado. Inclua as partes na Área Judicial.");
+};
+
+// ----------------------------------------------------------------------------
+// 7. ÁREA JUDICIAL (permissões conferidas no banco)
+// ----------------------------------------------------------------------------
+var JUD_CLASSES = ["Inquérito Policial", "Ação Penal", "Medida Cautelar", "Habeas Corpus", "Ação Cível", "Outro"];
+const JUD_STATUS = ["EM TRAMITAÇÃO", "AGUARDANDO AUDIÊNCIA", "CONCLUSO PARA DECISÃO", "SENTENCIADO", "ENCERRADO", "ARQUIVADO"];
+const JUD_ROLE = { JUIZ: "Juiz", PROMOTOR: "Promotor", ADVOGADO: "Advogado", AGENTE: "Agente" };
+const JUD_SIDE = { JUIZO: "Juízo", ACUSACAO: "Acusação", DEFESA: "Defesa", VITIMA: "Vítima / Assistência", INVESTIGACAO: "Investigação" };
+const JUD_VIS = { TODOS: "Todas as partes do processo", PARTE: "Somente a minha parte", JUIZO: "Somente o juiz e eu" };
+const JUD_SIDES_LAWYER = [["DEFESA", "Defesa"], ["VITIMA", "Vítima / Assistência"]];
+let judPanel = null;
+let judCase = null;
+let judEditingPiece = null;
+
+const canUseJudicial = () => Boolean(currentUserProfile && !currentUserProfile.banned &&
+    (currentUserProfile.account_type || "agent") !== "citizen");
+
+function resetJudicialArea() {
+    judPanel = judCase = judEditingPiece = boData = null;
+    ["jud-list", "jud-detail", "activity-modal-body", "bo-agents-feed"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = "";
+    });
+    document.getElementById("activity-modal")?.classList.add("hidden");
+    document.getElementById("jud-new-form")?.reset();
+}
+
+window.loadJudicialArea = async function() {
+    if (!canUseJudicial()) return;
+    const res = await areaRpc("sentinel_jud_painel");
+    if (!res.ok) return;
+    judPanel = res.data;
+    document.getElementById("jud-new-side-box").classList.toggle("hidden", judPanel.conta !== "lawyer");
+    document.getElementById("jud-command-note").classList.toggle("hidden", !judPanel.comando);
+    renderJudicialList();
+    if (judCase) {
+        if (judPanel.processos.some(p => p.id === judCase.processo.id)) await openJudicialCase(judCase.processo.id);
+        else { judCase = null; document.getElementById("jud-detail").innerHTML = ""; }
+    }
+    if (!judCase) document.getElementById("jud-detail").innerHTML =
+        `<p class="text-xs font-mono-tech text-slate-500">Selecione um processo na lista.</p>`;
+};
+
+window.renderJudicialList = function() {
+    const term = document.getElementById("jud-search").value.trim().toLowerCase();
+    const list = (judPanel?.processos || []).filter(p => !term || `${p.numero} ${p.titulo}`.toLowerCase().includes(term));
+    document.getElementById("jud-list").innerHTML = list.map(p => `
+        <button type="button" onclick="openJudicialCase('${escapeHtml(p.id)}')" class="w-full text-left bg-slate-950/90 border ${judCase?.processo.id === p.id ? "border-amber-500" : "border-slate-800"} rounded-xl p-3">
+            <p class="text-[10px] font-mono-tech text-amber-300">${escapeHtml(p.numero)} • ${escapeHtml(p.status)}</p>
+            <p class="text-xs font-bold text-white">${escapeHtml(p.titulo)}</p>
+            <p class="text-[10px] font-mono-tech text-slate-500">${escapeHtml(p.classe)} • ${p.meu_papel ? `Você: ${JUD_ROLE[p.meu_papel]}` : "Consulta do comando"}</p>
+        </button>`).join("") || `<p class="text-xs font-mono-tech text-slate-500">Nenhum processo disponível para você.</p>`;
+};
+
+window.createJudicialCase = async function(e) {
+    e.preventDefault();
+    const form = e.target;
+    const btn = form.querySelector("button[type=submit]");
+    btn.disabled = true;
+    try {
+        const res = await areaRpc("sentinel_jud_criar", {
+            p_titulo: document.getElementById("jud-new-title").value.trim(),
+            p_classe: document.getElementById("jud-new-class").value,
+            p_resumo: document.getElementById("jud-new-summary").value.trim(),
+            p_lado: document.getElementById("jud-new-side").value,
+            p_bo: null
+        });
+        if (!res.ok) return;
+        form.reset();
+        judCase = null;
+        await loadJudicialArea();
+        await openJudicialCase(res.data);
+        showToast("Processo registrado.");
+    } finally {
+        btn.disabled = false;
+    }
+};
+
+window.openJudicialCase = async function(id) {
+    // Preserva o rascunho da peça quando o mesmo processo é atualizado.
+    const sameCase = judCase?.processo.id === id;
+    const draft = sameCase && document.getElementById("jud-piece-text")
+        ? ["type", "vis", "title", "text"].map(k => [k, document.getElementById(`jud-piece-${k}`).value]) : null;
+    if (!sameCase) judEditingPiece = null;
+
+    const res = await areaRpc("sentinel_jud_processo", { p_id: id });
+    if (!res.ok) return;
+    judCase = res.data;
+    renderJudicialList();
+    renderJudicialCase();
+    if (draft && document.getElementById("jud-piece-text")) {
+        draft.forEach(([k, v]) => { document.getElementById(`jud-piece-${k}`).value = v; });
+    }
+};
+
+function renderJudicialCase() {
+    const { processo: p, boletim: bo, participantes, pecas, eu } = judCase;
+    const outside = (judPanel?.pessoas || []).filter(x => !participantes.some(y => y.usuario_id === x.id));
+    const editing = pecas.find(d => d.id === judEditingPiece);
+    const card = "bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2";
+    const head = "text-xs font-mono-tech text-amber-300 uppercase";
+
+    const detail = document.getElementById("jud-detail");
+    detail.innerHTML = `
+        <div class="space-y-1">
+            <p class="text-xs font-mono-tech text-amber-300">${escapeHtml(p.numero)} • ${escapeHtml(p.status)}</p>
+            <h2 class="text-lg font-bold text-white">${escapeHtml(p.titulo)}</h2>
+            <p class="text-[11px] font-mono-tech text-slate-400">${escapeHtml(p.classe)} • ${eu.papel ? `Você atua como ${JUD_ROLE[eu.papel]} (${JUD_SIDE[eu.lado]})` : "Consulta do comando: somente leitura"}</p>
+            <p class="text-sm text-slate-300 whitespace-pre-line break-words">${escapeHtml(p.resumo)}</p>
+        </div>
+        ${bo ? `<details class="${card}"><summary class="${head} cursor-pointer">Boletim de origem ${escapeHtml(bo.protocolo)}</summary>
+            <p class="text-xs text-slate-300">${escapeHtml(bo.tipo)} • ${escapeHtml(bo.local)} • ${escapeHtml(bo.comunicante || "")}</p>
+            <p class="text-xs text-slate-300 whitespace-pre-line break-words">${escapeHtml(bo.relato)}</p></details>` : ""}
+        ${eu.edita_dados ? `<details class="${card}"><summary class="${head} cursor-pointer">Editar dados do processo</summary>
+            <input id="jud-edit-title" value="${escapeHtml(p.titulo)}" class="${SEL}">
+            <textarea id="jud-edit-summary" rows="3" class="${SEL}">${escapeHtml(p.resumo)}</textarea>
+            <select id="jud-edit-status" ${eu.gerencia ? "" : "disabled"} class="${SEL}">${options(same(JUD_STATUS), p.status)}</select>
+            <button type="button" onclick="saveJudicialCase()" class="${BTN} bg-blue-600">SALVAR DADOS</button></details>` : ""}
+
+        <div class="${card}">
+            <h3 class="${head}">Partes e envolvidos</h3>
+            ${participantes.map(x => `
+                <div class="flex items-center justify-between gap-2 text-xs">
+                    <span class="text-slate-200">${escapeHtml(x.nome || "")} <span class="text-blue-400 font-mono-tech">@${escapeHtml(x.usuario || "?")}</span> — ${JUD_ROLE[x.papel]} (${JUD_SIDE[x.lado]})</span>
+                    ${eu.gerencia && x.usuario_id !== p.criado_por ? `<button type="button" onclick="setJudicialParticipant('${escapeHtml(x.usuario_id)}', true)" class="text-[10px] font-mono-tech text-red-400">REMOVER</button>` : ""}
+                </div>`).join("")}
+            ${eu.gerencia ? `
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-800">
+                    <select id="jud-add-user" class="${SEL}">${options([["", "Escolha a pessoa..."], ...outside.map(x => [x.id, `${x.nome} @${x.usuario} (${accountTypeLabel(x.conta)})`])])}</select>
+                    <select id="jud-add-side" class="${SEL}" title="Vale apenas para advogados">${options(JUD_SIDES_LAWYER.map(([v, l]) => [v, `Se advogado: ${l}`]))}</select>
+                    <button type="button" onclick="setJudicialParticipant(document.getElementById('jud-add-user').value, false)" class="${BTN} bg-emerald-600">INCLUIR</button>
+                </div>` : ""}
+        </div>
+
+        <div class="space-y-2">
+            <h3 class="${head}">Autos do processo</h3>
+            ${pecas.map(d => `
+                <div class="${card}">
+                    <p class="text-[10px] font-mono-tech text-slate-500">${escapeHtml(d.tipo)} • ${escapeHtml(d.autor_nome || "")} @${escapeHtml(d.autor_usuario || "?")} (${JUD_ROLE[d.autor_papel]}) • ${escapeHtml(prodDate(d.created_at))}${d.updated_at ? ` • editada em ${escapeHtml(prodDate(d.updated_at))}` : ""}</p>
+                    <p class="text-sm font-bold text-white">${escapeHtml(d.titulo)}</p>
+                    <p class="text-[10px] font-mono-tech ${d.visibilidade === "TODOS" ? "text-emerald-400" : "text-orange-300"}">Visível para: ${d.visibilidade === "TODOS" ? "todas as partes" : d.visibilidade === "PARTE" ? `parte ${JUD_SIDE[d.autor_lado]}` : "autor e juiz"} (e comando)</p>
+                    <p class="text-xs text-slate-200 whitespace-pre-line break-words">${escapeHtml(d.conteudo)}</p>
+                    ${d.anexo_path ? fileSlot(d.anexo_path, d.anexo_nome) : ""}
+                    ${d.pode_editar ? `<button type="button" onclick="editJudicialPiece('${escapeHtml(d.id)}')" class="${BTN} bg-slate-700">EDITAR</button>` : ""}
+                </div>`).join("") || `<p class="text-xs text-slate-500">Nenhuma peça visível.</p>`}
+        </div>
+
+        ${eu.peticiona ? `
+            <form id="jud-piece-form" onsubmit="saveJudicialPiece(event)" class="${card}">
+                <h3 class="${head}">${editing ? "Editar minha peça" : "Juntar nova peça"}</h3>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select id="jud-piece-type" class="${SEL}">${options(same(eu.tipos), editing?.tipo)}</select>
+                    <select id="jud-piece-vis" class="${SEL}">${options(Object.entries(JUD_VIS), editing?.visibilidade)}</select>
                 </div>
-            `;
-        }).join("")
-        : `<p class="text-xs font-mono-tech text-slate-500">Nenhum boletim registrado até o momento.</p>`;
+                <input id="jud-piece-title" required placeholder="Título" value="${escapeHtml(editing?.titulo || "")}" class="${SEL}">
+                <textarea id="jud-piece-text" required rows="6" placeholder="Texto da peça" class="${SEL}">${escapeHtml(editing?.conteudo || "")}</textarea>
+                <label class="block text-[10px] font-mono-tech text-slate-400">Anexo opcional (PDF, PNG ou JPG)${editing?.anexo_path ? " — enviar outro substitui o atual" : ""}
+                    <input type="file" id="jud-piece-file" accept="application/pdf,image/png,image/jpeg" class="${SEL}"></label>
+                <button type="submit" class="${BTN} bg-blue-600">${editing ? "SALVAR ALTERAÇÕES" : "JUNTAR AOS AUTOS"}</button>
+                ${editing ? `<button type="button" onclick="editJudicialPiece(null)" class="${BTN} bg-slate-700">CANCELAR</button>` : ""}
+            </form>` : ""}
+    `;
+    loadSignedFiles(detail);
+}
+
+window.editJudicialPiece = function(id) {
+    judEditingPiece = id;
+    renderJudicialCase();
+    document.getElementById("jud-piece-form")?.scrollIntoView({ behavior: "smooth" });
+};
+
+window.saveJudicialCase = async function() {
+    const id = judCase.processo.id;
+    const res = await areaRpc("sentinel_jud_atualizar", {
+        p_id: id,
+        p_titulo: document.getElementById("jud-edit-title").value.trim(),
+        p_resumo: document.getElementById("jud-edit-summary").value.trim(),
+        p_status: document.getElementById("jud-edit-status").value
+    });
+    if (!res.ok) return;
+    await loadJudicialArea();
+    showToast("Dados do processo salvos.");
+};
+
+window.setJudicialParticipant = async function(userId, remove) {
+    if (!userId) { showToast("Escolha a pessoa."); return; }
+    const res = await areaRpc("sentinel_jud_participante", {
+        p_id: judCase.processo.id,
+        p_usuario: userId,
+        p_lado: remove ? null : document.getElementById("jud-add-side").value,
+        p_remover: remove
+    });
+    if (!res.ok) return;
+    await loadJudicialArea();
+    showToast(remove ? "Participante removido." : "Participante incluído.");
+};
+
+window.saveJudicialPiece = async function(e) {
+    e.preventDefault();
+    const btn = e.target.querySelector("button[type=submit]");
+    const caseId = judCase.processo.id;
+    const file = document.getElementById("jud-piece-file").files?.[0];
+    if (file && !["application/pdf", "image/png", "image/jpeg"].includes(file.type)) {
+        showToast("Anexe apenas PDF, PNG ou JPG.");
+        return;
+    }
+    btn.disabled = true;
+    try {
+        let path = null;
+        if (file) {
+            path = `judicial/${caseId}/${currentUserProfile.id}/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+            const { error } = await sbClient.storage.from(EVIDENCE_BUCKET).upload(path, file);
+            if (error) { showToast(`Erro no anexo: ${error.message}`); return; }
+        }
+        const res = await areaRpc("sentinel_jud_peca", {
+            p_processo: caseId,
+            p_peca: judEditingPiece,
+            p_tipo: document.getElementById("jud-piece-type").value,
+            p_titulo: document.getElementById("jud-piece-title").value.trim(),
+            p_conteudo: document.getElementById("jud-piece-text").value.trim(),
+            p_visibilidade: document.getElementById("jud-piece-vis").value,
+            p_caminho: path,
+            p_nome: file?.name || null,
+            p_mime: file?.type || null
+        });
+        if (!res.ok) return;
+        judEditingPiece = null;
+        e.target.reset();
+        judCase = null;
+        await loadJudicialArea();
+        await openJudicialCase(caseId);
+        showToast("Peça salva nos autos.");
+    } finally {
+        btn.disabled = false;
+    }
 };
 
 initSentinelSystem();
