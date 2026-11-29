@@ -1,22 +1,17 @@
 // ============================================================================
-// SENTINEL INTRANET — MÓDULOS ETAPA 7
-// Portal do Cidadão • Portal da Defesa • Produtividade & OCR • REP & Salários
+// SENTINEL INTRANET — MÓDULOS ETAPA 7 (ABAS DEDICADAS & PRODUTIVIDADE UNIFICADA)
 // ============================================================================
 
 const EVIDENCE_BUCKET = "portal-evidence";
 let activityCategoriesCache = [];
-let payrollSettingsCache = null;
 let myActivitiesCache = [];
 let reviewQueueCache = [];
 let citizenOccurrencesCache = [];
 let defenseAuthCache = [];
 
-// ----------------------------------------------------------------------------
-// A. INJEÇÃO DE PERFIS NO CADASTRO E ROTEAMENTO DE PAINÉIS POR PERFIL
-// ----------------------------------------------------------------------------
 function initStage7Extensions() {
     injectAccountTypeSelectorInRegister();
-    injectStage7SidebarAndWorkspaces();
+    injectStage7TabsAndWorkspaces();
 }
 
 function injectAccountTypeSelectorInRegister() {
@@ -64,7 +59,6 @@ window.onRegAccountTypeChange = function() {
     }
 };
 
-// Intercepta hidratação após login/cadastro para gravar account_type e aplicar controle de acesso
 const _origHydrate = hydrateAuthenticatedSession;
 hydrateAuthenticatedSession = async function(authUser) {
     const selectedType = document.getElementById("reg-account-type")?.value;
@@ -86,9 +80,9 @@ hydrateAuthenticatedSession = async function(authUser) {
 function applyRoleBasedNavigation() {
     if (!currentUserProfile) return;
     const accType = currentUserProfile.account_type || "agent";
+    const canManage = typeof isLeaderOrSuprema === "function" && isLeaderOrSuprema();
 
-    // Oculta menus internos da polícia para Cidadão e Advogado
-    const policeOnlyNavs = ["nav-dossiers", "nav-occurrences", "nav-fbidocs", "nav-arsenal", "nav-chat", "nav-comms", "nav-productivity"];
+    const policeOnlyNavs = ["nav-dossiers", "nav-occurrences", "nav-fbidocs", "nav-arsenal", "nav-chat", "nav-comms", "nav-productivity", "nav-police-citizen-queue"];
     policeOnlyNavs.forEach(id => {
         const el = document.getElementById(id);
         if (el) el.classList.toggle("hidden", accType !== "agent");
@@ -96,11 +90,11 @@ function applyRoleBasedNavigation() {
 
     const citizenNav = document.getElementById("nav-citizen-portal");
     const defenseNav = document.getElementById("nav-defense-portal");
-    const citizenQueueNav = document.getElementById("nav-police-citizen-queue");
+    const defenseAuthNav = document.getElementById("nav-defense-auth");
 
     if (citizenNav) citizenNav.classList.toggle("hidden", accType !== "citizen");
     if (defenseNav) defenseNav.classList.toggle("hidden", accType !== "lawyer");
-    if (citizenQueueNav) citizenQueueNav.classList.toggle("hidden", accType !== "agent");
+    if (defenseAuthNav) defenseAuthNav.classList.toggle("hidden", !(accType === "agent" && canManage));
 
     if (accType === "citizen") {
         switchStage7Tab("citizen-portal");
@@ -109,28 +103,27 @@ function applyRoleBasedNavigation() {
     }
 }
 
-// ----------------------------------------------------------------------------
-// B. INJEÇÃO DOS BOTÕES NA SIDEBAR E WORKSPACES HTML
-// ----------------------------------------------------------------------------
-function injectStage7SidebarAndWorkspaces() {
+function injectStage7TabsAndWorkspaces() {
     const sidebarNav = document.querySelector("aside nav");
-    const commandNav = document.querySelector("#sidebar-command-section nav");
     const appShell = document.querySelector("#app-screen > div.flex-1");
     if (!sidebarNav || !appShell || document.getElementById("nav-productivity")) return;
 
-    // 1. Botão Produtividade, REP & Salário (Agentes)
     sidebarNav.insertAdjacentHTML("beforeend", `
         <button type="button" onclick="switchStage7Tab('productivity')" id="nav-productivity"
             class="w-auto lg:w-full text-left px-3 py-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-900/70 flex items-center gap-2 transition">
-            <i data-lucide="trophy" class="w-4 h-4 shrink-0 text-amber-400"></i> <span>REP & REMUNERAÇÃO</span>
+            <i data-lucide="trending-up" class="w-4 h-4 shrink-0 text-amber-400"></i> <span>PRODUTIVIDADE</span>
         </button>
         <button type="button" onclick="switchStage7Tab('police-citizen-queue')" id="nav-police-citizen-queue"
             class="w-auto lg:w-full text-left px-3 py-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-900/70 flex items-center gap-2 transition">
             <i data-lucide="inbox" class="w-4 h-4 shrink-0 text-emerald-400"></i> <span>BO CIDADÃOS</span>
         </button>
+        <button type="button" onclick="switchStage7Tab('defense-auth')" id="nav-defense-auth"
+            class="hidden w-auto lg:w-full text-left px-3 py-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-900/70 flex items-center gap-2 transition">
+            <i data-lucide="shield-check" class="w-4 h-4 shrink-0 text-amber-400"></i> <span>AUTORIZAÇÕES DEFESA</span>
+        </button>
         <button type="button" onclick="switchStage7Tab('citizen-portal')" id="nav-citizen-portal"
             class="hidden w-auto lg:w-full text-left px-3 py-2 rounded-xl text-blue-300 hover:bg-slate-900/70 flex items-center gap-2 transition">
-            <i data-lucide="file-warning" class="w-4 h-4 shrink-0 text-blue-400"></i> <span>MINHAS OCORRÊNCIAS</span>
+            <i data-lucide="file-warning" class="w-4 h-4 shrink-0 text-blue-400"></i> <span>PORTAL DO CIDADÃO</span>
         </button>
         <button type="button" onclick="switchStage7Tab('defense-portal')" id="nav-defense-portal"
             class="hidden w-auto lg:w-full text-left px-3 py-2 rounded-xl text-amber-300 hover:bg-slate-900/70 flex items-center gap-2 transition">
@@ -138,23 +131,91 @@ function injectStage7SidebarAndWorkspaces() {
         </button>
     `);
 
-    // 2. Botão Conferência de Atividades, REP & Folha (Líderes e Admin)
-    if (commandNav) {
-        commandNav.insertAdjacentHTML("beforeend", `
-            <button type="button" onclick="switchStage7Tab('review-center')" id="nav-review-center"
-                class="w-auto lg:w-full text-left px-3 py-2 rounded-xl text-amber-300 hover:bg-amber-950/50 border border-amber-500/30 flex items-center gap-2 transition">
-                <i data-lucide="check-square" class="w-4 h-4 shrink-0"></i> <span>CONFERÊNCIA & FOLHA</span>
-            </button>
-        `);
-    }
-
-    // 3. Workspaces HTML
     appShell.insertAdjacentHTML("beforeend", `
-        <!-- WORKSPACE: PORTAL DO CIDADÃO -->
+        <!-- ABA EXCLUSIVA: PRODUTIVIDADE (REP, SALÁRIO, ATIVIDADES, OCR & CONFERÊNCIA) -->
+        <main id="workspace-productivity" class="hidden flex-1 w-full p-4 sm:p-6 space-y-6">
+            <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div class="glass-panel rounded-2xl p-4 border border-amber-500/40">
+                    <span class="text-[10px] font-mono-tech text-amber-400 uppercase">Reputação (REP) Total</span>
+                    <span id="agent-kpi-rep" class="text-2xl font-bold text-white font-mono-tech block mt-1">0 REP</span>
+                </div>
+                <div class="glass-panel rounded-2xl p-4 border border-slate-800">
+                    <span class="text-[10px] font-mono-tech text-blue-400 uppercase">Salário-Base</span>
+                    <span id="agent-kpi-base-salary" class="text-2xl font-bold text-white font-mono-tech block mt-1">R$ 0,00</span>
+                </div>
+                <div class="glass-panel rounded-2xl p-4 border border-slate-800">
+                    <span class="text-[10px] font-mono-tech text-emerald-400 uppercase">Adicional por Atividades</span>
+                    <span id="agent-kpi-bonus-salary" class="text-2xl font-bold text-emerald-300 font-mono-tech block mt-1">+ R$ 0,00</span>
+                </div>
+                <div class="glass-panel rounded-2xl p-4 border border-emerald-500/50 bg-emerald-950/20">
+                    <span class="text-[10px] font-mono-tech text-emerald-300 uppercase">Salário Total Previsto</span>
+                    <span id="agent-kpi-total-salary" class="text-2xl font-bold text-white font-mono-tech block mt-1">R$ 0,00</span>
+                </div>
+            </section>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <section class="lg:col-span-5 glass-panel rounded-2xl p-5 border border-slate-800 space-y-3 h-fit">
+                    <h3 class="text-sm font-bold text-white uppercase">Enviar Atividade com Prova (PNG/JPG + OCR)</h3>
+                    <form onsubmit="handleSubmitAgentActivity(event)" class="space-y-3">
+                        <div>
+                            <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Tipo de Atividade</label>
+                            <select id="act-category-select" required class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></select>
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Título da Atividade</label>
+                            <input type="text" id="act-title" required placeholder="Ex: Relatório de Serviço • Operação Norte"
+                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Descrição</label>
+                            <textarea id="act-description" rows="3" required placeholder="Descreva a execução da atividade..."
+                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></textarea>
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-mono-tech text-amber-300 uppercase mb-1">Imagem Comprovante (PNG ou JPG)</label>
+                            <input type="file" id="act-evidence-file" required accept="image/png,image/jpeg"
+                                class="w-full text-xs text-slate-300 bg-slate-950 border border-amber-500/40 rounded-xl p-1.5">
+                        </div>
+                        <button type="submit" id="btn-submit-activity" class="w-full accent-btn text-white font-semibold py-2.5 rounded-xl text-xs font-mono-tech uppercase">
+                            LER IMAGEM (OCR) & ENVIAR
+                        </button>
+                    </form>
+                </section>
+
+                <section class="lg:col-span-7 glass-panel rounded-2xl p-5 border border-slate-800 space-y-3">
+                    <h3 class="text-sm font-bold text-white uppercase">Minhas Atividades, REP e Acréscimos Salariais</h3>
+                    <div id="agent-activities-history" class="space-y-2.5 max-h-[520px] overflow-y-auto"></div>
+                </section>
+            </div>
+
+            <!-- BLOCO DE CONFERÊNCIA & REGRAS DE REP/SALÁRIO (EXCLUSIVO LÍDERES/ADMIN DENTRO DE PRODUTIVIDADE) -->
+            <section id="productivity-command-section" class="hidden grid-cols-1 lg:grid-cols-12 gap-6 pt-2">
+                <div class="lg:col-span-7 glass-panel rounded-2xl p-5 border border-amber-500/30 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-bold text-amber-300 uppercase">Conferência de Atividades Pendentes (REP & Salário)</h3>
+                        <button type="button" onclick="loadProductivityTab()" class="text-xs font-mono-tech text-slate-300 underline">Atualizar</button>
+                    </div>
+                    <div id="leader-activities-review-list" class="space-y-3 max-h-[520px] overflow-y-auto"></div>
+                </div>
+
+                <div class="lg:col-span-5 space-y-5">
+                    <div class="glass-panel rounded-2xl p-5 border border-slate-800 space-y-3">
+                        <h3 class="text-xs font-mono-tech text-emerald-400 uppercase font-bold">Regras de REP e Adicional por Categoria</h3>
+                        <div id="categories-config-list" class="space-y-2"></div>
+                    </div>
+                    <div class="glass-panel rounded-2xl p-5 border border-slate-800 space-y-3">
+                        <h3 class="text-xs font-mono-tech text-blue-400 uppercase font-bold">Salário-Base por Agente</h3>
+                        <div id="agents-salary-config-list" class="space-y-2 max-h-64 overflow-y-auto"></div>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <!-- ABA: PORTAL DO CIDADÃO -->
         <main id="workspace-citizen-portal" class="hidden flex-1 w-full p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
             <section class="lg:col-span-5 glass-panel rounded-2xl p-5 border border-slate-800 space-y-4 h-fit">
                 <h2 class="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                    <i data-lucide="file-plus" class="w-4 h-4 text-blue-400"></i> Registrar Boletim de Ocorrência (Cidadão)
+                    <i data-lucide="file-plus" class="w-4 h-4 text-blue-400"></i> Registrar Boletim de Ocorrência
                 </h2>
                 <form onsubmit="handleCreateCitizenOccurrence(event)" class="space-y-3">
                     <div>
@@ -179,16 +240,16 @@ function injectStage7SidebarAndWorkspaces() {
                             class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
                     </div>
                     <div>
-                        <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Relato Detalhado dos Fatos</label>
-                        <textarea id="cit-occ-narrative" rows="4" required placeholder="Descreva o ocorrido com data, horário e detalhes..."
+                        <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Relato Detalhado</label>
+                        <textarea id="cit-occ-narrative" rows="4" required placeholder="Descreva o ocorrido..."
                             class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></textarea>
                     </div>
                     <div>
-                        <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Anexar Imagens ou Documentos (Opcional)</label>
+                        <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Anexar Imagens ou Documentos</label>
                         <input type="file" id="cit-occ-files" multiple accept="image/*,.pdf"
                             class="w-full text-xs text-slate-300 bg-slate-950 border border-slate-700 rounded-xl p-1.5">
                     </div>
-                    <button type="submit" id="btn-submit-cit-occ" class="w-full accent-btn text-white font-semibold py-2.5 rounded-xl text-xs font-mono-tech uppercase">
+                    <button type="submit" class="w-full accent-btn text-white font-semibold py-2.5 rounded-xl text-xs font-mono-tech uppercase">
                         ENVIAR BOLETIM À POLÍCIA
                     </button>
                 </form>
@@ -199,19 +260,19 @@ function injectStage7SidebarAndWorkspaces() {
             </section>
         </main>
 
-        <!-- WORKSPACE: RECEPÇÃO DE BO DO CIDADÃO (PAINEL POLICIAL) -->
+        <!-- ABA: BO CIDADÃOS (ANÁLISE POLICIAL) -->
         <main id="workspace-police-citizen-queue" class="hidden flex-1 w-full p-4 sm:p-6 space-y-5">
             <div class="glass-panel rounded-2xl p-5 border border-slate-800 flex items-center justify-between">
                 <div>
                     <h2 class="text-base font-bold text-white uppercase">Ocorrências Enviadas pelo Portal do Cidadão</h2>
-                    <p class="text-xs font-mono-tech text-slate-400">Analise relatos, visualize provas anexadas e dê encaminhamento policial.</p>
+                    <p class="text-xs font-mono-tech text-slate-400">Analise relatos e dê encaminhamento policial.</p>
                 </div>
                 <button type="button" onclick="loadCitizenOccurrences()" class="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono-tech text-white">ATUALIZAR</button>
             </div>
             <div id="police-citizen-occurrences-list" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
         </main>
 
-        <!-- WORKSPACE: PORTAL DA DEFESA (ADVOGADOS) -->
+        <!-- ABA: PORTAL DA DEFESA -->
         <main id="workspace-defense-portal" class="hidden flex-1 w-full p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
             <section class="lg:col-span-5 glass-panel rounded-2xl p-5 border border-slate-800 space-y-4 h-fit">
                 <h2 class="text-sm font-bold text-white uppercase flex items-center gap-2">
@@ -227,12 +288,12 @@ function injectStage7SidebarAndWorkspaces() {
                     </div>
                     <div>
                         <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">ID ou Protocolo do Processo</label>
-                        <input type="text" id="def-req-case-id" required placeholder="UUID do Dossiê ou Protocolo (ex: IP-2026-12345)"
+                        <input type="text" id="def-req-case-id" required placeholder="UUID do Dossiê ou Protocolo"
                             class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono-tech">
                     </div>
                     <div>
-                        <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Referência do Despacho Judicial / Procuração</label>
-                        <input type="text" id="def-req-order" required placeholder="Ex: Despacho Juízo Federal nº 402/2026"
+                        <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Despacho Judicial / Procuração</label>
+                        <input type="text" id="def-req-order" required placeholder="Ex: Despacho Juízo nº 402/2026"
                             class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
                     </div>
                     <button type="submit" class="w-full bg-amber-600 hover:bg-amber-500 text-white font-semibold py-2.5 rounded-xl text-xs font-mono-tech uppercase">
@@ -246,90 +307,11 @@ function injectStage7SidebarAndWorkspaces() {
             </section>
         </main>
 
-        <!-- WORKSPACE: PRODUTIVIDADE, OCR, REP E SALÁRIO DO AGENTE -->
-        <main id="workspace-productivity" class="hidden flex-1 w-full p-4 sm:p-6 space-y-6">
-            <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div class="glass-panel rounded-2xl p-4 border border-amber-500/40">
-                    <span class="text-[10px] font-mono-tech text-amber-400 uppercase">REP Total Acumulado</span>
-                    <span id="agent-kpi-rep" class="text-2xl font-bold text-white font-mono-tech block mt-1">0 REP</span>
-                </div>
-                <div class="glass-panel rounded-2xl p-4 border border-slate-800">
-                    <span class="text-[10px] font-mono-tech text-blue-400 uppercase">Salário-Base Configurado</span>
-                    <span id="agent-kpi-base-salary" class="text-2xl font-bold text-white font-mono-tech block mt-1">R$ 0,00</span>
-                </div>
-                <div class="glass-panel rounded-2xl p-4 border border-slate-800">
-                    <span class="text-[10px] font-mono-tech text-emerald-400 uppercase">Adicionais por Atividades</span>
-                    <span id="agent-kpi-bonus-salary" class="text-2xl font-bold text-emerald-300 font-mono-tech block mt-1">+ R$ 0,00</span>
-                </div>
-                <div class="glass-panel rounded-2xl p-4 border border-emerald-500/50 bg-emerald-950/20">
-                    <span class="text-[10px] font-mono-tech text-emerald-300 uppercase">Remuneração Prevista</span>
-                    <span id="agent-kpi-total-salary" class="text-2xl font-bold text-white font-mono-tech block mt-1">R$ 0,00</span>
-                </div>
-            </section>
-
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <section class="lg:col-span-5 glass-panel rounded-2xl p-5 border border-slate-800 space-y-3 h-fit">
-                    <h3 class="text-sm font-bold text-white uppercase">Submeter Atividade para Conferência</h3>
-                    <form onsubmit="handleSubmitAgentActivity(event)" class="space-y-3">
-                        <div>
-                            <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Categoria Pontuável</label>
-                            <select id="act-category-select" required class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></select>
-                        </div>
-                        <div>
-                            <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Título / Código da Operação</label>
-                            <input type="text" id="act-title" required placeholder="Ex: Patrulhamento Setor Norte • Turno Bravo"
-                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
-                        </div>
-                        <div>
-                            <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Relatório / Descrição da Atividade</label>
-                            <textarea id="act-description" rows="3" required placeholder="Detalhes da missão, patrulhamento ou treinamento..."
-                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></textarea>
-                        </div>
-                        <div>
-                            <label class="block text-[11px] font-mono-tech text-amber-300 uppercase mb-1">Comprovante Visual Obrigatório (PNG ou JPG)</label>
-                            <input type="file" id="act-evidence-file" required accept="image/png,image/jpeg"
-                                class="w-full text-xs text-slate-300 bg-slate-950 border border-amber-500/40 rounded-xl p-1.5">
-                        </div>
-                        <button type="submit" id="btn-submit-activity" class="w-full accent-btn text-white font-semibold py-2.5 rounded-xl text-xs font-mono-tech uppercase">
-                            PROCESSAR OCR & ENVIAR PARA CONFERÊNCIA
-                        </button>
-                    </form>
-                </section>
-
-                <section class="lg:col-span-7 glass-panel rounded-2xl p-5 border border-slate-800 space-y-3">
-                    <h3 class="text-sm font-bold text-white uppercase">Histórico de Atividades, REP e Acréscimos</h3>
-                    <div id="agent-activities-history" class="space-y-2.5 max-h-[520px] overflow-y-auto"></div>
-                </section>
-            </div>
-        </main>
-
-        <!-- WORKSPACE: CONFERÊNCIA DE ATIVIDADES, REGRAS REP, SALÁRIOS & AUTORIZAÇÕES JUDICIAIS (LÍDERES/ADMIN) -->
-        <main id="workspace-review-center" class="hidden flex-1 w-full p-4 sm:p-6 space-y-6">
-            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <section class="lg:col-span-7 glass-panel rounded-2xl p-5 border border-slate-800 space-y-4">
-                    <div class="flex items-center justify-between">
-                        <h2 class="text-sm font-bold text-amber-300 uppercase">Fila de Conferência de Atividades (REP & Bônus)</h2>
-                        <button type="button" onclick="loadReviewCenterData()" class="text-xs font-mono-tech text-slate-300 underline">Atualizar</button>
-                    </div>
-                    <div id="leader-activities-review-list" class="space-y-3 max-h-[600px] overflow-y-auto"></div>
-                </section>
-
-                <section class="lg:col-span-5 space-y-5">
-                    <div class="glass-panel rounded-2xl p-5 border border-slate-800 space-y-3">
-                        <h3 class="text-xs font-mono-tech text-emerald-400 uppercase font-bold">Tabela Editável: REP & Acréscimo Salarial por Atividade</h3>
-                        <div id="categories-config-list" class="space-y-2"></div>
-                    </div>
-
-                    <div class="glass-panel rounded-2xl p-5 border border-slate-800 space-y-3">
-                        <h3 class="text-xs font-mono-tech text-blue-400 uppercase font-bold">Salário-Base Individual por Agente</h3>
-                        <div id="agents-salary-config-list" class="space-y-2 max-h-64 overflow-y-auto"></div>
-                    </div>
-
-                    <div class="glass-panel rounded-2xl p-5 border border-slate-800 space-y-3">
-                        <h3 class="text-xs font-mono-tech text-amber-400 uppercase font-bold">Despachos & Autorizações de Advogados</h3>
-                        <div id="leader-defense-requests-list" class="space-y-2 max-h-64 overflow-y-auto"></div>
-                    </div>
-                </section>
+        <!-- ABA: AUTORIZAÇÕES DEFESA (COMANDO / ADMIN) -->
+        <main id="workspace-defense-auth" class="hidden flex-1 w-full p-4 sm:p-6 space-y-4">
+            <div class="glass-panel rounded-2xl p-5 border border-slate-800 space-y-3">
+                <h2 class="text-sm font-bold text-amber-300 uppercase">Solicitações de Vista Processual (Advogados)</h2>
+                <div id="leader-defense-requests-list" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
             </div>
         </main>
     `);
@@ -337,23 +319,20 @@ function injectStage7SidebarAndWorkspaces() {
 
 window.switchStage7Tab = async function(tab) {
     const nativeTabs = ["dossiers", "occurrences", "fbidocs", "chat", "comms", "arsenal", "profile", "support", "adm", "leader"];
-    const stage7Tabs = ["citizen-portal", "police-citizen-queue", "defense-portal", "productivity", "review-center"];
+    const stage7Tabs = ["productivity", "citizen-portal", "police-citizen-queue", "defense-portal", "defense-auth"];
 
     [...nativeTabs, ...stage7Tabs].forEach(t => {
         const p = document.getElementById(`workspace-${t}`);
         if (p) p.classList.toggle("hidden", t !== tab);
     });
 
+    if (tab === "productivity") await loadProductivityTab();
     if (tab === "citizen-portal" || tab === "police-citizen-queue") await loadCitizenOccurrences();
     if (tab === "defense-portal") await loadDefensePortalData();
-    if (tab === "productivity") await loadAgentProductivityAndPayroll();
-    if (tab === "review-center") await loadReviewCenterData();
+    if (tab === "defense-auth") await loadDefenseAuthTab();
     lucide.createIcons();
 };
 
-// ----------------------------------------------------------------------------
-// C. OCR AUTOMÁTICO EM IMAGEM PNG/JPG + SUBMISSÃO E CONFERÊNCIA DE ATIVIDADES
-// ----------------------------------------------------------------------------
 async function extractTextWithOcr(imageFile) {
     if (typeof Tesseract === "undefined") {
         return "[OCR não carregado no navegador — conferência visual manual obrigatória]";
@@ -378,7 +357,7 @@ window.handleSubmitAgentActivity = async function(e) {
     }
 
     btn.disabled = true;
-    showToast("Executando leitura automática OCR na imagem e enviando comprovante...");
+    showToast("Lendo imagem via OCR e enviando atividade...");
 
     try {
         const ocrText = await extractTextWithOcr(file);
@@ -386,10 +365,7 @@ window.handleSubmitAgentActivity = async function(e) {
         const storagePath = `activities/${currentUserProfile.id}/${Date.now()}_${safeName}`;
 
         const { error: upErr } = await sbClient.storage.from(EVIDENCE_BUCKET).upload(storagePath, file);
-        if (upErr) {
-            showToast(`Erro no upload do comprovante: ${upErr.message}`);
-            return;
-        }
+        if (upErr) { showToast(`Erro no upload: ${upErr.message}`); return; }
 
         const { error } = await sbClient.from("agent_activities").insert({
             agent_id: currentUserProfile.id,
@@ -403,29 +379,30 @@ window.handleSubmitAgentActivity = async function(e) {
             status: "PENDENTE"
         });
 
-        if (error) {
-            showToast(`Erro ao registrar atividade: ${error.message}`);
-            return;
-        }
-
+        if (error) { showToast(`Erro ao enviar: ${error.message}`); return; }
         e.target.reset();
-        await loadAgentProductivityAndPayroll();
-        showToast("Atividade enviada com OCR para conferência de Líderes/Administradores!");
+        await loadProductivityTab();
+        showToast("Atividade enviada para conferência na aba Produtividade!");
     } finally {
         btn.disabled = false;
     }
 };
 
-window.loadAgentProductivityAndPayroll = async function() {
-    const [catsRes, payRes, actsRes, profRes] = await Promise.all([
+window.loadProductivityTab = async function() {
+    const canManage = typeof isLeaderOrSuprema === "function" && isLeaderOrSuprema();
+    const cmdSection = document.getElementById("productivity-command-section");
+    if (cmdSection) {
+        cmdSection.classList.toggle("hidden", !canManage);
+        cmdSection.classList.toggle("grid", canManage);
+    }
+
+    const [catsRes, actsRes, profRes] = await Promise.all([
         sbClient.from("activity_categories_config").select("*").eq("active", true).order("rep_points", { ascending: true }),
-        sbClient.from("payroll_settings").select("*").eq("id", 1).single(),
         sbClient.from("agent_activities").select("*, activity_categories_config(label, rep_points, salary_bonus)").eq("agent_id", currentUserProfile.id).order("created_at", { ascending: false }),
         sbClient.from("profiles").select("total_rep, base_salary").eq("id", currentUserProfile.id).single()
     ]);
 
     activityCategoriesCache = catsRes.data || [];
-    payrollSettingsCache = payRes.data;
     myActivitiesCache = actsRes.data || [];
 
     const sel = document.getElementById("act-category-select");
@@ -446,8 +423,7 @@ window.loadAgentProductivityAndPayroll = async function() {
     document.getElementById("agent-kpi-bonus-salary").textContent = `+ R$ ${approvedBonus.toFixed(2)}`;
     document.getElementById("agent-kpi-total-salary").textContent = `R$ ${(baseSalary + approvedBonus).toFixed(2)}`;
 
-    const histEl = document.getElementById("agent-activities-history");
-    histEl.innerHTML = myActivitiesCache.length ? myActivitiesCache.map(a => `
+    document.getElementById("agent-activities-history").innerHTML = myActivitiesCache.length ? myActivitiesCache.map(a => `
         <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
             <div class="flex items-center justify-between gap-2">
                 <span class="text-xs font-bold text-white">${escapeHtml(a.title)}</span>
@@ -457,104 +433,76 @@ window.loadAgentProductivityAndPayroll = async function() {
                 }">${escapeHtml(a.status)}</span>
             </div>
             <p class="text-[11px] font-mono-tech text-blue-300">${escapeHtml(a.activity_categories_config?.label || "")} • ${
-                a.status === "APROVADA" ? `+${a.rep_awarded} REP | +R$ ${Number(a.bonus_awarded).toFixed(2)}` : "Aguardando validação"
+                a.status === "APROVADA" ? `+${a.rep_awarded} REP | +R$ ${Number(a.bonus_awarded).toFixed(2)}` : "Aguardando conferência"
             }</p>
             <p class="text-xs text-slate-300">${escapeHtml(a.description)}</p>
         </div>
-    `).join("") : `<p class="text-xs font-mono-tech text-slate-500">Nenhuma atividade registrada ainda.</p>`;
-};
+    `).join("") : `<p class="text-xs font-mono-tech text-slate-500">Nenhuma atividade enviada.</p>`;
 
-window.loadReviewCenterData = async function() {
-    if (!isLeaderOrSuprema()) return;
-    await refreshProfilesDirectory(false);
+    if (canManage) {
+        await refreshProfilesDirectory(false);
+        const { data: allActs } = await sbClient
+            .from("agent_activities")
+            .select("*, activity_categories_config(label, rep_points, salary_bonus)")
+            .order("created_at", { ascending: false });
+        reviewQueueCache = allActs || [];
 
-    const [actsRes, catsRes, defRes] = await Promise.all([
-        sbClient.from("agent_activities").select("*, activity_categories_config(label, rep_points, salary_bonus)").order("created_at", { ascending: false }),
-        sbClient.from("activity_categories_config").select("*").order("label"),
-        sbClient.from("defense_authorizations").select("*").order("created_at", { ascending: false })
-    ]);
-
-    reviewQueueCache = actsRes.data || [];
-    activityCategoriesCache = catsRes.data || [];
-    defenseAuthCache = defRes.data || [];
-
-    // Renderiza Fila de Conferência
-    const qEl = document.getElementById("leader-activities-review-list");
-    qEl.innerHTML = reviewQueueCache.map(a => {
-        const ag = allProfilesMap.get(a.agent_id);
-        const isOwn = a.agent_id === currentUserProfile.id;
-        return `
-            <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-4 space-y-2">
-                <div class="flex items-center justify-between">
-                    <span class="text-xs font-bold text-white">${escapeHtml(ag?.name || "Agente")} (@${escapeHtml(ag?.username || "")})</span>
-                    <span class="text-[10px] font-mono-tech text-amber-300">${escapeHtml(a.status)}</span>
+        document.getElementById("leader-activities-review-list").innerHTML = reviewQueueCache.map(a => {
+            const ag = allProfilesMap.get(a.agent_id);
+            const isOwn = a.agent_id === currentUserProfile.id;
+            return `
+                <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-bold text-white">${escapeHtml(ag?.name || "Agente")} (@${escapeHtml(ag?.username || "")})</span>
+                        <span class="text-[10px] font-mono-tech text-amber-300">${escapeHtml(a.status)}</span>
+                    </div>
+                    <p class="text-[11px] font-mono-tech text-blue-300">${escapeHtml(a.activity_categories_config?.label)} • ${escapeHtml(a.title)}</p>
+                    <p class="text-xs text-slate-300">${escapeHtml(a.description)}</p>
+                    <div class="bg-slate-900 p-2 rounded-lg border border-slate-800 text-[10px] font-mono-tech text-slate-400">
+                        <strong>OCR:</strong> ${escapeHtml(a.ocr_extracted_text || "Sem texto")}
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <button type="button" onclick="downloadStorageFile('${EVIDENCE_BUCKET}', '${escapeHtml(a.evidence_path)}', '${escapeHtml(a.evidence_name)}')"
+                            class="px-2.5 py-1 rounded bg-slate-800 text-blue-300 text-[10px] font-mono-tech">COMPROVANTE (${escapeHtml(a.evidence_name)})</button>
+                        ${a.status === "PENDENTE" && !isOwn ? `
+                            <div class="flex gap-2">
+                                <button type="button" onclick="decideAgentActivity('${a.id}', 'APROVADA')" class="px-3 py-1 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">APROVAR</button>
+                                <button type="button" onclick="decideAgentActivity('${a.id}', 'RECUSADA')" class="px-3 py-1 rounded bg-red-700 text-white text-[10px] font-mono-tech">RECUSAR</button>
+                            </div>
+                        ` : (isOwn ? `<span class="text-[10px] font-mono-tech text-red-400">Autoaprovação bloqueada</span>` : "")}
+                    </div>
                 </div>
-                <p class="text-[11px] font-mono-tech text-blue-300">${escapeHtml(a.activity_categories_config?.label)} • ${escapeHtml(a.title)}</p>
-                <p class="text-xs text-slate-300">${escapeHtml(a.description)}</p>
-                <div class="bg-slate-900 p-2 rounded-lg border border-slate-800 text-[10px] font-mono-tech text-slate-400">
-                    <strong>Leitura OCR:</strong> ${escapeHtml(a.ocr_extracted_text || "Sem texto")}
-                </div>
-                <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <button type="button" onclick="downloadStorageFile('${EVIDENCE_BUCKET}', '${escapeHtml(a.evidence_path)}', '${escapeHtml(a.evidence_name)}')"
-                        class="px-2.5 py-1 rounded bg-slate-800 text-blue-300 text-[10px] font-mono-tech">VER COMPROVANTE (${escapeHtml(a.evidence_name)})</button>
-                    ${a.status === "PENDENTE" && !isOwn ? `
-                        <div class="flex gap-2">
-                            <button type="button" onclick="decideAgentActivity('${a.id}', 'APROVADA')" class="px-3 py-1 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">APROVAR</button>
-                            <button type="button" onclick="decideAgentActivity('${a.id}', 'RECUSADA')" class="px-3 py-1 rounded bg-red-700 text-white text-[10px] font-mono-tech">RECUSAR</button>
-                        </div>
-                    ` : (isOwn ? `<span class="text-[10px] font-mono-tech text-red-400">Autoaprovação bloqueada</span>` : "")}
-                </div>
+            `;
+        }).join("");
+
+        document.getElementById("categories-config-list").innerHTML = activityCategoriesCache.map(c => `
+            <div class="flex items-center gap-2 bg-slate-950 p-2 rounded-lg border border-slate-800 text-xs">
+                <span class="flex-1 text-white truncate">${escapeHtml(c.label)}</span>
+                <input type="number" id="cfg-rep-${c.id}" value="${c.rep_points}" class="w-16 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-amber-300 font-mono-tech">
+                <input type="number" step="0.01" id="cfg-sal-${c.id}" value="${c.salary_bonus}" class="w-20 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-emerald-300 font-mono-tech">
+                <button type="button" onclick="saveCategoryRule('${c.id}')" class="px-2 py-1 rounded bg-blue-600 text-white text-[10px] font-mono-tech">OK</button>
             </div>
-        `;
-    }).join("");
+        `).join("");
 
-    // Renderiza Configuração de REP e Bônus por Atividade
-    document.getElementById("categories-config-list").innerHTML = activityCategoriesCache.map(c => `
-        <div class="flex items-center gap-2 bg-slate-950 p-2 rounded-lg border border-slate-800 text-xs">
-            <span class="flex-1 text-white truncate">${escapeHtml(c.label)}</span>
-            <input type="number" id="cfg-rep-${c.id}" value="${c.rep_points}" class="w-16 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-amber-300 font-mono-tech" title="Pontos REP">
-            <input type="number" step="0.01" id="cfg-sal-${c.id}" value="${c.salary_bonus}" class="w-20 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-emerald-300 font-mono-tech" title="Bônus R$">
-            <button type="button" onclick="saveCategoryRule('${c.id}')" class="px-2 py-1 rounded bg-blue-600 text-white text-[10px] font-mono-tech">OK</button>
-        </div>
-    `).join("");
-
-    // Renderiza Salário-Base por Agente
-    const agents = Array.from(allProfilesMap.values()).filter(p => (p.account_type || "agent") === "agent");
-    document.getElementById("agents-salary-config-list").innerHTML = agents.map(ag => `
-        <div class="flex items-center gap-2 bg-slate-950 p-2 rounded-lg border border-slate-800 text-xs">
-            <span class="flex-1 text-white truncate">@${escapeHtml(ag.username)}</span>
-            <input type="number" step="0.01" id="base-sal-${ag.id}" value="${ag.base_salary || 5000}" class="w-24 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-emerald-300 font-mono-tech">
-            <button type="button" onclick="saveAgentBaseSalary('${ag.id}')" class="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">SALVAR</button>
-        </div>
-    `).join("");
-
-    // Renderiza Autorizações de Defesa (Advogados)
-    document.getElementById("leader-defense-requests-list").innerHTML = defenseAuthCache.map(d => {
-        const law = allProfilesMap.get(d.lawyer_id);
-        return `
-            <div class="bg-slate-950 p-2.5 rounded-lg border border-slate-800 text-xs space-y-1.5">
-                <p class="font-bold text-white">Adv. @${escapeHtml(law?.username || "advogado")} • ${escapeHtml(d.case_title)}</p>
-                <p class="text-[10px] font-mono-tech text-slate-400">Despacho: ${escapeHtml(d.judicial_order_ref || "-")} • Status: ${escapeHtml(d.status)}</p>
-                <div class="flex gap-2">
-                    <button type="button" onclick="decideDefenseAuth('${d.id}', 'AUTORIZADO')" class="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">AUTORIZAR</button>
-                    <button type="button" onclick="decideDefenseAuth('${d.id}', 'REVOGADO')" class="px-2 py-1 rounded bg-red-700 text-white text-[10px] font-mono-tech">REVOGAR</button>
-                </div>
+        const agents = Array.from(allProfilesMap.values()).filter(p => (p.account_type || "agent") === "agent");
+        document.getElementById("agents-salary-config-list").innerHTML = agents.map(ag => `
+            <div class="flex items-center gap-2 bg-slate-950 p-2 rounded-lg border border-slate-800 text-xs">
+                <span class="flex-1 text-white truncate">@${escapeHtml(ag.username)}</span>
+                <input type="number" step="0.01" id="base-sal-${ag.id}" value="${ag.base_salary || 5000}" class="w-24 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-emerald-300 font-mono-tech">
+                <button type="button" onclick="saveAgentBaseSalary('${ag.id}')" class="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">SALVAR</button>
             </div>
-        `;
-    }).join("");
+        `).join("");
+    }
 };
 
 window.decideAgentActivity = async function(actId, status) {
     const notes = status === "RECUSADA" ? (prompt("Motivo da recusa:") || "Comprovante insuficiente") : "Validado pelo Comando";
     const { error } = await sbClient.from("agent_activities").update({
-        status,
-        reviewed_by: currentUserProfile.id,
-        review_notes: notes
+        status, reviewed_by: currentUserProfile.id, review_notes: notes
     }).eq("id", actId);
-
     if (error) { showToast(`Erro: ${error.message}`); return; }
-    await loadReviewCenterData();
-    showToast(`Atividade marcada como ${status}. REP e remuneração recalculados automaticamente!`);
+    await loadProductivityTab();
+    showToast(`Atividade ${status}. REP e salário atualizados!`);
 };
 
 window.saveCategoryRule = async function(catId) {
@@ -565,7 +513,7 @@ window.saveCategoryRule = async function(catId) {
     }).eq("id", catId);
     if (error) { showToast(error.message); return; }
     await logLeaderAction(`Alterou regra de categoria (${rep} REP / R$ ${bonus.toFixed(2)})`);
-    showToast("Pontuação REP e adicional financeiro atualizados!");
+    showToast("Regras de REP e salário atualizadas!");
 };
 
 window.saveAgentBaseSalary = async function(agentId) {
@@ -576,9 +524,6 @@ window.saveAgentBaseSalary = async function(agentId) {
     showToast("Salário-base atualizado!");
 };
 
-// ----------------------------------------------------------------------------
-// D. PORTAL DO CIDADÃO E PORTAL DA DEFESA (FUNÇÕES DE PERSISTÊNCIA)
-// ----------------------------------------------------------------------------
 window.handleCreateCitizenOccurrence = async function(e) {
     e.preventDefault();
     const files = Array.from(document.getElementById("cit-occ-files")?.files || []);
@@ -592,19 +537,17 @@ window.handleCreateCitizenOccurrence = async function(e) {
 
     const protocol = `CIT-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
     const { error } = await sbClient.from("citizen_occurrences").insert({
-        protocol_number: protocol,
-        citizen_id: currentUserProfile.id,
+        protocol_number: protocol, citizen_id: currentUserProfile.id,
         incident_type: document.getElementById("cit-occ-type").value,
         location: document.getElementById("cit-occ-location").value.trim(),
         involved_parties: document.getElementById("cit-occ-involved").value.trim(),
         narrative: document.getElementById("cit-occ-narrative").value.trim(),
         attachment_paths: uploadedPaths
     });
-
-    if (error) { showToast(`Erro ao registrar BO: ${error.message}`); return; }
+    if (error) { showToast(`Erro: ${error.message}`); return; }
     e.target.reset();
     await loadCitizenOccurrences();
-    showToast(`Boletim ${protocol} registrado e encaminhado à Polícia!`);
+    showToast(`Boletim ${protocol} enviado!`);
 };
 
 window.loadCitizenOccurrences = async function() {
@@ -621,7 +564,7 @@ window.loadCitizenOccurrences = async function() {
                 </div>
                 <p class="text-xs font-bold text-white">${escapeHtml(o.incident_type)} — ${escapeHtml(o.location)}</p>
                 <p class="text-xs text-slate-300">${escapeHtml(o.narrative)}</p>
-                ${o.police_notes ? `<p class="text-[11px] text-blue-300 bg-blue-950/30 p-2 rounded">Despacho Policial: ${escapeHtml(o.police_notes)}</p>` : ""}
+                ${o.police_notes ? `<p class="text-[11px] text-blue-300 bg-blue-950/30 p-2 rounded">Despacho: ${escapeHtml(o.police_notes)}</p>` : ""}
             </div>
         `).join("") || `<p class="text-xs text-slate-500">Nenhuma ocorrência registrada.</p>`;
     }
@@ -646,12 +589,12 @@ window.loadCitizenOccurrences = async function() {
 };
 
 window.updateCitizenOccStatus = async function(id, status) {
-    const notes = prompt("Observação / encaminhamento para o cidadão:") || "Ocorrência analisada pela equipe policial.";
+    const notes = prompt("Despacho policial:") || "Analisado pela equipe.";
     await sbClient.from("citizen_occurrences").update({
         status, police_notes: notes, assigned_agent_id: currentUserProfile.id, updated_at: new Date().toISOString()
     }).eq("id", id);
     await loadCitizenOccurrences();
-    showToast(`Ocorrência atualizada para ${status}.`);
+    showToast(`Status atualizado para ${status}.`);
 };
 
 window.handleRequestDefenseAccess = async function(e) {
@@ -665,11 +608,11 @@ window.handleRequestDefenseAccess = async function(e) {
 
     if (caseType === "dossier") {
         const { data } = await sbClient.from("dossiers").select("id, title").eq("id", rawRef).maybeSingle();
-        if (!data) { showToast("Dossiê não localizado pelo ID informado."); return; }
+        if (!data) { showToast("Dossiê não encontrado."); return; }
         caseId = data.id; caseTitle = data.title;
     } else {
         const { data } = await sbClient.from("police_occurrences").select("id, title, protocol_number").eq("protocol_number", rawRef).maybeSingle();
-        if (!data) { showToast("Procedimento policial não localizado pelo protocolo."); return; }
+        if (!data) { showToast("Procedimento não encontrado."); return; }
         caseId = data.id; caseTitle = `${data.protocol_number} - ${data.title}`;
     }
 
@@ -680,7 +623,26 @@ window.handleRequestDefenseAccess = async function(e) {
     if (error) { showToast(error.message); return; }
     e.target.reset();
     await loadDefensePortalData();
-    showToast("Pedido de vista processual enviado para despacho!");
+    showToast("Solicitação enviada para a aba Autorizações Defesa!");
+};
+
+window.loadDefenseAuthTab = async function() {
+    await refreshProfilesDirectory(false);
+    const { data } = await sbClient.from("defense_authorizations").select("*").order("created_at", { ascending: false });
+    defenseAuthCache = data || [];
+    document.getElementById("leader-defense-requests-list").innerHTML = defenseAuthCache.map(d => {
+        const law = allProfilesMap.get(d.lawyer_id);
+        return `
+            <div class="bg-slate-950 p-3.5 rounded-xl border border-slate-800 text-xs space-y-2">
+                <p class="font-bold text-white">Adv. @${escapeHtml(law?.username || "advogado")} • ${escapeHtml(d.case_title)}</p>
+                <p class="text-[10px] font-mono-tech text-slate-400">Despacho: ${escapeHtml(d.judicial_order_ref || "-")} • Status: ${escapeHtml(d.status)}</p>
+                <div class="flex gap-2">
+                    <button type="button" onclick="decideDefenseAuth('${d.id}', 'AUTORIZADO')" class="px-2.5 py-1 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">AUTORIZAR</button>
+                    <button type="button" onclick="decideDefenseAuth('${d.id}', 'REVOGADO')" class="px-2.5 py-1 rounded bg-red-700 text-white text-[10px] font-mono-tech">REVOGAR</button>
+                </div>
+            </div>
+        `;
+    }).join("") || `<p class="text-xs text-slate-500">Nenhuma solicitação pendente.</p>`;
 };
 
 window.decideDefenseAuth = async function(authId, status) {
@@ -689,8 +651,8 @@ window.decideDefenseAuth = async function(authId, status) {
         : { status, revoked_by: currentUserProfile.id, revoked_at: new Date().toISOString() };
     await sbClient.from("defense_authorizations").update(payload).eq("id", authId);
     await logLeaderAction(`Alterou autorização judicial #${authId.slice(0, 8)} para ${status}`);
-    await loadReviewCenterData();
-    showToast(`Autorização processual atualizada: ${status}`);
+    await loadDefenseAuthTab();
+    showToast(`Autorização atualizada: ${status}`);
 };
 
 window.loadDefensePortalData = async function() {
@@ -706,15 +668,15 @@ window.loadDefensePortalData = async function() {
             </div>
             ${a.status === "AUTORIZADO" ? `
                 <form onsubmit="handleSubmitDefensePetition(event, '${a.id}', '${a.case_type}', '${a.case_id}')" class="space-y-2 pt-2 border-t border-slate-800">
-                    <input type="text" id="pet-title-${a.id}" required placeholder="Título da Petição / Manifestação da Defesa"
+                    <input type="text" id="pet-title-${a.id}" required placeholder="Título da Petição / Manifestação"
                         class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
-                    <textarea id="pet-body-${a.id}" rows="2" required placeholder="Teor da manifestação ou juntada de provas..."
+                    <textarea id="pet-body-${a.id}" rows="2" required placeholder="Teor da manifestação..."
                         class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"></textarea>
-                    <button type="submit" class="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-[10px] font-mono-tech uppercase">PROTOCOLAR NOS AUTOS</button>
+                    <button type="submit" class="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-[10px] font-mono-tech uppercase">PROTOCOLAR</button>
                 </form>
-            ` : `<p class="text-[11px] font-mono-tech text-slate-400">Aguardando despacho judicial de liberação dos autos.</p>`}
+            ` : `<p class="text-[11px] font-mono-tech text-slate-400">Aguardando autorização.</p>`}
         </div>
-    `).join("") || `<p class="text-xs text-slate-500">Nenhum processo vinculado à sua OAB ainda.</p>`;
+    `).join("") || `<p class="text-xs text-slate-500">Nenhum processo habilitado.</p>`;
 };
 
 window.handleSubmitDefensePetition = async function(e, authId, caseType, caseId) {
@@ -727,7 +689,7 @@ window.handleSubmitDefensePetition = async function(e, authId, caseType, caseId)
     });
     if (error) { showToast(error.message); return; }
     e.target.reset();
-    showToast("Manifestação protocolada com sucesso nos autos!");
+    showToast("Manifestação protocolada!");
 };
 
 initStage7Extensions();
