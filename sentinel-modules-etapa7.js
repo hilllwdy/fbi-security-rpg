@@ -1,801 +1,569 @@
 (() => {
-    if (window.__SENTINEL_STAGE7_LOADED__) return;
-    window.__SENTINEL_STAGE7_LOADED__ = true;
+    if (window.__SENTINEL_AUTH_PAGES_V3__) return;
+    window.__SENTINEL_AUTH_PAGES_V3__ = true;
 
-    const EVIDENCE_BUCKET = window.EVIDENCE_BUCKET || "portal-evidence";
-    const PENDING_PROFILE_STORAGE_KEY = "sentinel_selected_account_type";
+    const ROLE_KEY = "sentinel_auth_area_v3";
 
-    window.activityCategoriesCache = window.activityCategoriesCache || [];
-    window.myActivitiesCache = window.myActivitiesCache || [];
-    window.commandActivitiesCache = window.commandActivitiesCache || [];
-    window.occurrencesCache = window.occurrencesCache || [];
-
-    const RECOVERY_QUESTIONS = {
-        agent: [
-            "Qual foi o codinome ou unidade inicial do seu ingresso na corporação?",
-            "Qual é a palavra-chave operacional secreta do seu turno?",
-            "Em qual setor ou base você realizou seu primeiro treinamento?"
-        ],
-        citizen: [
-            "Qual é o nome do bairro ou rua onde você cresceu?",
-            "Qual foi o primeiro animal de estimação ou apelido de infância?",
-            "Qual é a sua comida ou memória de família favorita?"
-        ],
-        lawyer: [
-            "Qual foi a primeira área do direito em que você atuou na advocacia?",
-            "Qual é o nome do seu primeiro escritório ou colega de banca?",
-            "Qual caso ou tema jurídico marcou o início da sua atuação?"
-        ],
-        judge: [
-            "Qual foi a primeira vara ou tribunal de atuação na magistratura?",
-            "Qual é a frase ou referência institucional da sua comarca?",
-            "Qual livro jurídico ou doutrina você mais consulta?"
-        ]
+    const AREAS = {
+        citizen: {
+            label: "Cidadão",
+            subtitle: "Acesso e registro para cidadãos",
+            areaFieldLabel: "Bairro / Região de atendimento",
+            areaPlaceholder: "Ex: Centro, Zona Norte...",
+            questions: [
+                "Qual é o nome do bairro ou rua onde você cresceu?",
+                "Qual foi o primeiro apelido ou animal de estimação?",
+                "Qual é a sua lembrança de família mais marcante?"
+            ]
+        },
+        agent: {
+            label: "Agente",
+            subtitle: "Acesso e registro operacional de agentes",
+            areaFieldLabel: "Unidade / Divisão / Turno",
+            areaPlaceholder: "Ex: Patrulhamento, Investigação, Turno Alfa...",
+            questions: [
+                "Qual foi a unidade ou equipe inicial do seu ingresso?",
+                "Qual palavra-chave ou código de turno você utiliza?",
+                "Em qual base ou setor ocorreu seu primeiro serviço?"
+            ]
+        },
+        prosecutor: {
+            label: "Promotor",
+            subtitle: "Acesso e registro do Ministério Público",
+            areaFieldLabel: "Promotoria / Área de atuação",
+            areaPlaceholder: "Ex: Criminal, Patrimônio Público, Cível...",
+            questions: [
+                "Qual foi a primeira comarca ou promotoria de atuação?",
+                "Qual princípio jurídico resume sua atuação ministerial?",
+                "Em qual cidade ocorreu sua posse no Ministério Público?"
+            ]
+        },
+        judge: {
+            label: "Juiz",
+            subtitle: "Acesso e registro da Magistratura",
+            areaFieldLabel: "Vara / Competência judicial",
+            areaPlaceholder: "Ex: Vara Criminal, Juízo Cível, Execução...",
+            questions: [
+                "Qual foi a primeira vara ou tribunal em que atuou?",
+                "Qual referência institucional marca sua comarca?",
+                "Qual obra ou tema jurídico você mais acompanha?"
+            ]
+        },
+        lawyer: {
+            label: "Advogado",
+            subtitle: "Acesso e registro da Defesa / Advocacia",
+            areaFieldLabel: "Área jurídica / Escritório",
+            areaPlaceholder: "Ex: Direito Penal, Defesa Criminal, Família...",
+            questions: [
+                "Qual foi a primeira área do direito em que advogou?",
+                "Qual o nome do seu primeiro escritório ou parceiro?",
+                "Qual caso ou área marcou o início da sua advocacia?"
+            ]
+        }
     };
 
-    const PROFILE_META = {
-        agent: { label: "Agente", badge: "Área de Agentes" },
-        citizen: { label: "Cidadão", badge: "Portal do Cidadão" },
-        lawyer: { label: "Advogado", badge: "Portal da Defesa (Advogados)" },
-        judge: { label: "Juiz", badge: "Portal do Judiciário (Juízes)" }
-    };
-
-    function isCommandAuthority() {
-        const p = window.currentUserProfile;
-        return Boolean(p && (p.is_creator || p.is_division_director));
+    function getSelectedRole() {
+        const saved = localStorage.getItem(ROLE_KEY);
+        return AREAS[saved] ? saved : "agent";
     }
 
-    function isAgentAccount() {
-        const p = window.currentUserProfile;
-        return Boolean(p && (p.account_type || "agent") === "agent" && !p.banned);
+    function setSelectedRole(role) {
+        const valid = AREAS[role] ? role : "agent";
+        localStorage.setItem(ROLE_KEY, valid);
+        syncAllThreePages(valid);
     }
 
-    // ------------------------------------------------------------------------
-    // 1. ABAS SEPARADAS DE LOGIN E CADASTRO: AGENTE, CIDADÃO, ADVOGADO E JUIZ
-    // ------------------------------------------------------------------------
-    function createSeparateAuthTabs() {
+    function findAuthShell() {
+        const loginForm = document.getElementById("form-login");
+        if (loginForm) {
+            // Sobe até o contêiner pai que envolve login/cadastro
+            let el = loginForm.parentElement;
+            while (el && el.parentElement && el.parentElement !== document.body) {
+                const hasRegister = el.querySelector("#form-register");
+                const isFullScreen = el.className.includes("fixed") || el.className.includes("min-h-screen") || el.id.toLowerCase().includes("auth") || el.id.toLowerCase().includes("login");
+                if (hasRegister && isFullScreen) return el;
+                el = el.parentElement;
+            }
+            return loginForm.parentElement;
+        }
+        return null;
+    }
+
+    function buildThreeAuthPages() {
         const loginForm = document.getElementById("form-login");
         const regForm = document.getElementById("form-register");
+        const authContainer = findAuthShell();
 
-        if (loginForm && !document.getElementById("separate-login-tabs")) {
-            const loginTabs = document.createElement("div");
-            loginTabs.id = "separate-login-tabs";
-            loginTabs.className = "bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 mb-3 space-y-2";
-            loginTabs.innerHTML = `
+        if (!loginForm || !authContainer || document.getElementById("sentinel-three-pages-auth")) return;
+
+        // Esconde formulários antigos soltos sem removê-los do DOM (preserva IDs e lógica original)
+        const oldWrapper = loginForm.closest("div.space-y-4, div.space-y-3, form")?.parentElement;
+        if (regForm && regForm.parentElement) regForm.parentElement.classList.add("hidden");
+        if (loginForm.parentElement) loginForm.parentElement.classList.add("hidden");
+
+        const pagesHost = document.createElement("div");
+        pagesHost.id = "sentinel-three-pages-auth";
+        pagesHost.className = "w-full max-w-lg mx-auto bg-slate-900/95 border border-slate-700/80 rounded-2xl p-5 space-y-4 text-white shadow-2xl";
+
+        pagesHost.innerHTML = `
+            <!-- BARRA DE NAVEGAÇÃO ENTRE AS 3 PÁGINAS: LOGIN | CADASTRO | RECUPERAR -->
+            <div class="grid grid-cols-3 gap-2 bg-slate-950 p-1.5 rounded-xl border border-slate-800 text-xs font-mono-tech">
+                <button type="button" id="page-tab-login" onclick="switchAuthPage('login')"
+                    class="py-2 rounded-lg font-bold bg-blue-600 text-white transition">1. LOGIN</button>
+                <button type="button" id="page-tab-register" onclick="switchAuthPage('register')"
+                    class="py-2 rounded-lg font-semibold text-slate-300 hover:text-white transition">2. CADASTRO</button>
+                <button type="button" id="page-tab-recover" onclick="switchAuthPage('recover')"
+                    class="py-2 rounded-lg font-semibold text-slate-300 hover:text-white transition">3. RECUPERAR</button>
+            </div>
+
+            <!-- SELETOR DA ÁREA PRESENTE EM CADA UMA DAS 3 PÁGINAS -->
+            <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
                 <div class="flex items-center justify-between">
-                    <span class="text-[10px] font-mono-tech text-slate-400 uppercase font-bold">Aba de Login por Área</span>
-                    <button type="button" onclick="openProfileRecoveryModal()" class="text-[10px] font-mono-tech text-amber-300 underline">
-                        Recuperar conta
-                    </button>
+                    <span class="text-[11px] font-mono-tech text-amber-300 uppercase font-bold">
+                        Em qual opção você se enquadra?
+                    </span>
+                    <span id="current-area-badge" class="text-[10px] font-mono-tech px-2 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-500/30">
+                        Agente
+                    </span>
                 </div>
-                <div class="grid grid-cols-2 gap-1.5 text-[11px] font-mono-tech">
-                    <button type="button" data-auth-mode="login" data-role="agent" onclick="selectSeparateAuthRole('agent', this)"
-                        class="sep-auth-btn px-2.5 py-2 rounded-lg bg-blue-600 text-white font-bold">Login • Agente</button>
-                    <button type="button" data-auth-mode="login" data-role="citizen" onclick="selectSeparateAuthRole('citizen', this)"
-                        class="sep-auth-btn px-2.5 py-2 rounded-lg bg-slate-900 text-slate-300 border border-slate-700">Login • Cidadão</button>
-                    <button type="button" data-auth-mode="login" data-role="lawyer" onclick="selectSeparateAuthRole('lawyer', this)"
-                        class="sep-auth-btn px-2.5 py-2 rounded-lg bg-slate-900 text-slate-300 border border-slate-700">Login • Advogado</button>
-                    <button type="button" data-auth-mode="login" data-role="judge" onclick="selectSeparateAuthRole('judge', this)"
-                        class="sep-auth-btn px-2.5 py-2 rounded-lg bg-slate-900 text-slate-300 border border-slate-700">Login • Juiz</button>
+                <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[11px] font-mono-tech">
+                    <button type="button" data-area-btn="citizen" onclick="chooseAuthArea('citizen')" class="area-choice-btn py-2 px-2 rounded-lg bg-slate-900 text-slate-300 border border-slate-700">Cidadão</button>
+                    <button type="button" data-area-btn="agent" onclick="chooseAuthArea('agent')" class="area-choice-btn py-2 px-2 rounded-lg bg-blue-600 text-white font-bold">Agente</button>
+                    <button type="button" data-area-btn="prosecutor" onclick="chooseAuthArea('prosecutor')" class="area-choice-btn py-2 px-2 rounded-lg bg-slate-900 text-slate-300 border border-slate-700">Promotor</button>
+                    <button type="button" data-area-btn="judge" onclick="chooseAuthArea('judge')" class="area-choice-btn py-2 px-2 rounded-lg bg-slate-900 text-slate-300 border border-slate-700">Juiz</button>
+                    <button type="button" data-area-btn="lawyer" onclick="chooseAuthArea('lawyer')" class="area-choice-btn py-2 px-2 rounded-lg bg-slate-900 text-slate-300 border border-slate-700">Advogado</button>
                 </div>
-                <p id="active-login-area-label" class="text-[11px] font-mono-tech text-blue-300">
-                    Aba ativa: Login • Agente (Área de Agentes)
-                </p>
-            `;
-            loginForm.parentNode.insertBefore(loginTabs, loginForm);
-        }
+                <p id="area-context-subtitle" class="text-xs text-slate-400">Acesso e registro operacional de agentes</p>
+            </div>
 
-        if (regForm && !document.getElementById("separate-register-tabs")) {
-            const regTabs = document.createElement("div");
-            regTabs.id = "separate-register-tabs";
-            regTabs.className = "bg-slate-950/90 border border-blue-500/40 rounded-xl p-3 mb-3 space-y-2.5";
-            regTabs.innerHTML = `
-                <span class="block text-[10px] font-mono-tech text-blue-300 uppercase font-bold">
-                    Aba de Cadastro por Área (Sem exigência de documento)
-                </span>
-                <div class="grid grid-cols-2 gap-1.5 text-[11px] font-mono-tech">
-                    <button type="button" data-auth-mode="register" data-role="agent" onclick="selectSeparateAuthRole('agent', this)"
-                        class="sep-reg-btn px-2.5 py-2 rounded-lg bg-blue-600 text-white font-bold">Cadastro • Agente</button>
-                    <button type="button" data-auth-mode="register" data-role="citizen" onclick="selectSeparateAuthRole('citizen', this)"
-                        class="sep-reg-btn px-2.5 py-2 rounded-lg bg-slate-900 text-slate-300 border border-slate-700">Cadastro • Cidadão</button>
-                    <button type="button" data-auth-mode="register" data-role="lawyer" onclick="selectSeparateAuthRole('lawyer', this)"
-                        class="sep-reg-btn px-2.5 py-2 rounded-lg bg-slate-900 text-slate-300 border border-slate-700">Cadastro • Advogado</button>
-                    <button type="button" data-auth-mode="register" data-role="judge" onclick="selectSeparateAuthRole('judge', this)"
-                        class="sep-reg-btn px-2.5 py-2 rounded-lg bg-slate-900 text-slate-300 border border-slate-700">Cadastro • Juiz</button>
-                </div>
-                <p id="active-register-area-label" class="text-[11px] font-mono-tech text-emerald-300">
-                    Aba ativa: Cadastro • Agente (Área de Agentes)
-                </p>
-                <input type="hidden" id="chosen-account-role" value="agent">
-                <div class="space-y-1.5 pt-1 border-t border-slate-800">
-                    <label class="block text-[10px] font-mono-tech text-amber-300 uppercase">Pergunta de Recuperação da Área</label>
-                    <select id="sep-recovery-question" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"></select>
-                    <input type="text" id="sep-recovery-answer" placeholder="Resposta de recuperação"
-                        class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
-                </div>
-            `;
-            regForm.insertBefore(regTabs, regForm.firstChild);
-            selectSeparateAuthRole("agent");
-        }
-
-        // Garante que o envio do formulário de cadastro persista o perfil escolhido
-        if (regForm && !regForm.dataset.roleBound) {
-            regForm.dataset.roleBound = "true";
-            regForm.addEventListener("submit", () => {
-                const role = document.getElementById("chosen-account-role")?.value || "agent";
-                localStorage.setItem(PENDING_PROFILE_STORAGE_KEY, role);
-            }, true);
-        }
-
-        if (loginForm && !loginForm.dataset.roleBound) {
-            loginForm.dataset.roleBound = "true";
-            loginForm.addEventListener("submit", () => {
-                const role = document.getElementById("chosen-account-role")?.value || "agent";
-                localStorage.setItem(PENDING_PROFILE_STORAGE_KEY, role);
-            }, true);
-        }
-
-        if (!document.getElementById("sep-recovery-modal")) {
-            document.body.insertAdjacentHTML("beforeend", `
-                <div id="sep-recovery-modal" class="hidden fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-                    <div class="glass-panel max-w-md w-full rounded-2xl p-5 border border-slate-700 space-y-3">
-                        <div class="flex items-center justify-between">
-                            <h3 id="sep-rec-title" class="text-sm font-bold text-amber-300 uppercase font-mono-tech">Recuperação de Conta</h3>
-                            <button type="button" onclick="closeProfileRecoveryModal()" class="text-xs text-slate-400 hover:text-white">✕</button>
-                        </div>
-                        <select id="sep-rec-role" onchange="refreshRecoveryModalQuestions()"
-                            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono-tech">
-                            <option value="agent">Agente</option>
-                            <option value="citizen">Cidadão</option>
-                            <option value="lawyer">Advogado</option>
-                            <option value="judge">Juiz</option>
-                        </select>
-                        <input type="text" id="sep-rec-username" placeholder="Usuário (@username)"
-                            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
-                        <select id="sep-rec-q" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></select>
-                        <input type="text" id="sep-rec-a" placeholder="Resposta de recuperação"
-                            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
-                        <button type="button" onclick="checkProfileRecovery()" class="w-full accent-btn text-white py-2 rounded-xl text-xs font-mono-tech uppercase">
-                            VERIFICAR RECUPERAÇÃO
-                        </button>
-                        <p id="sep-rec-status" class="text-xs font-mono-tech text-emerald-300"></p>
+            <!-- PÁGINA 1: LOGIN -->
+            <div id="auth-page-login" class="space-y-3">
+                <h2 class="text-base font-bold uppercase tracking-wide text-white">Página de Login</h2>
+                <div class="space-y-2.5">
+                    <div>
+                        <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">E-mail ou Usuário</label>
+                        <input type="text" id="p3-login-identifier" placeholder="seu@email.com ou @usuario"
+                            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white">
                     </div>
+                    <div>
+                        <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Senha</label>
+                        <input type="password" id="p3-login-password" placeholder="••••••••"
+                            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white">
+                    </div>
+                    <div id="p3-login-area-extra" class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 text-[11px] font-mono-tech text-blue-300">
+                        Área selecionada para entrada: <strong id="p3-login-area-name">Agente</strong>
+                    </div>
+                    <button type="button" id="p3-btn-do-login" onclick="submitThreePageLogin()"
+                        class="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs font-mono-tech uppercase transition">
+                        ENTRAR COMO AGENTE
+                    </button>
+                    <p id="p3-login-msg" class="text-xs font-mono-tech text-amber-300"></p>
                 </div>
-            `);
-            refreshRecoveryModalQuestions();
+            </div>
+
+            <!-- PÁGINA 2: CADASTRO -->
+            <div id="auth-page-register" class="hidden space-y-3">
+                <h2 class="text-base font-bold uppercase tracking-wide text-white">Página de Cadastro</h2>
+                <div class="space-y-2.5">
+                    <div>
+                        <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Nome Completo</label>
+                        <input type="text" id="p3-reg-name" placeholder="Seu nome"
+                            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                            <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Usuário (@)</label>
+                            <input type="text" id="p3-reg-username" placeholder="ex: joao.silva"
+                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">E-mail</label>
+                            <input type="email" id="p3-reg-email" placeholder="seu@email.com"
+                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Senha</label>
+                        <input type="password" id="p3-reg-password" placeholder="Crie uma senha"
+                            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+                    </div>
+                    <div>
+                        <label id="p3-reg-area-field-label" class="block text-[11px] font-mono-tech text-blue-300 uppercase mb-1">
+                            Unidade / Divisão / Turno
+                        </label>
+                        <input type="text" id="p3-reg-area-detail" placeholder="Ex: Patrulhamento, Investigação, Turno Alfa..."
+                            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+                    </div>
+                    <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 space-y-2">
+                        <label class="block text-[10px] font-mono-tech text-amber-300 uppercase">
+                            Pergunta de Recuperação da Área
+                        </label>
+                        <select id="p3-reg-question" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"></select>
+                        <input type="text" id="p3-reg-answer" placeholder="Sua resposta de recuperação"
+                            class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
+                    </div>
+                    <button type="button" onclick="submitThreePageRegister()"
+                        class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs font-mono-tech uppercase transition">
+                        CADASTRAR NA ÁREA SELECIONADA
+                    </button>
+                    <p id="p3-reg-msg" class="text-xs font-mono-tech text-emerald-300"></p>
+                </div>
+            </div>
+
+            <!-- PÁGINA 3: RECUPERAR -->
+            <div id="auth-page-recover" class="hidden space-y-3">
+                <h2 class="text-base font-bold uppercase tracking-wide text-white">Página de Recuperação</h2>
+                <div class="space-y-2.5">
+                    <div>
+                        <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">E-mail ou Usuário Cadastrado</label>
+                        <input type="text" id="p3-rec-identifier" placeholder="seu@email.com ou @usuario"
+                            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-mono-tech text-amber-300 uppercase mb-1">Pergunta Correspondente à Área</label>
+                        <select id="p3-rec-question" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white"></select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Resposta de Recuperação</label>
+                        <input type="text" id="p3-rec-answer" placeholder="Digite a resposta cadastrada"
+                            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button type="button" onclick="submitThreePageRecoveryCheck()"
+                            class="py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs font-mono-tech uppercase">
+                            VALIDAR DADOS
+                        </button>
+                        <button type="button" onclick="submitThreePageResetEmail()"
+                            class="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs font-mono-tech uppercase border border-slate-600">
+                            ENVIAR LINK POR E-MAIL
+                        </button>
+                    </div>
+                    <p id="p3-rec-msg" class="text-xs font-mono-tech text-amber-300"></p>
+                </div>
+            </div>
+        `;
+
+        // Coloca os 3 blocos dentro do container de autenticação mantendo os formulários originais intactos
+        if (oldWrapper && oldWrapper !== authContainer) {
+            oldWrapper.appendChild(pagesHost);
+        } else {
+            authContainer.appendChild(pagesHost);
         }
+
+        syncAllThreePages(getSelectedRole());
     }
 
-    window.selectSeparateAuthRole = function(role) {
-        const validRole = PROFILE_META[role] ? role : "agent";
-        localStorage.setItem(PENDING_PROFILE_STORAGE_KEY, validRole);
+    window.switchAuthPage = function(pageName) {
+        const pages = ["login", "register", "recover"];
+        pages.forEach(p => {
+            const box = document.getElementById(`auth-page-${p}`);
+            const tab = document.getElementById(`page-tab-${p}`);
+            if (box) box.classList.toggle("hidden", p !== pageName);
+            if (tab) {
+                tab.className = p === pageName
+                    ? "py-2 rounded-lg font-bold bg-blue-600 text-white transition"
+                    : "py-2 rounded-lg font-semibold text-slate-300 hover:text-white transition";
+            }
+        });
+    };
 
-        const hidden = document.getElementById("chosen-account-role");
-        if (hidden) hidden.value = validRole;
+    window.chooseAuthArea = function(role) {
+        setSelectedRole(role);
+    };
 
-        const meta = PROFILE_META[validRole];
-        const loginLbl = document.getElementById("active-login-area-label");
-        const regLbl = document.getElementById("active-register-area-label");
-        if (loginLbl) loginLbl.textContent = `Aba ativa: Login • ${meta.label} (${meta.badge})`;
-        if (regLbl) regLbl.textContent = `Aba ativa: Cadastro • ${meta.label} (${meta.badge})`;
+    function syncAllThreePages(role) {
+        const info = AREAS[role] || AREAS.agent;
 
-        document.querySelectorAll(".sep-auth-btn, .sep-reg-btn").forEach(btn => {
-            const isSelected = btn.getAttribute("data-role") === validRole;
-            btn.className = btn.className.replace(/bg-blue-600 text-white font-bold|bg-slate-900 text-slate-300 border border-slate-700/g, "").trim();
-            btn.classList.add(
-                ...(isSelected
-                    ? ["bg-blue-600", "text-white", "font-bold"]
-                    : ["bg-slate-900", "text-slate-300", "border", "border-slate-700"])
-            );
+        document.querySelectorAll(".area-choice-btn").forEach(btn => {
+            const active = btn.getAttribute("data-area-btn") === role;
+            btn.className = active
+                ? "area-choice-btn py-2 px-2 rounded-lg bg-blue-600 text-white font-bold"
+                : "area-choice-btn py-2 px-2 rounded-lg bg-slate-900 text-slate-300 border border-slate-700";
         });
 
-        const qSel = document.getElementById("sep-recovery-question");
-        if (qSel) {
-            const qs = RECOVERY_QUESTIONS[validRole] || RECOVERY_QUESTIONS.agent;
-            qSel.innerHTML = qs.map(q => `<option value="${escapeHtml(q)}">${escapeHtml(q)}</option>`).join("");
+        const badge = document.getElementById("current-area-badge");
+        const sub = document.getElementById("area-context-subtitle");
+        const loginAreaName = document.getElementById("p3-login-area-name");
+        const loginBtn = document.getElementById("p3-btn-do-login");
+        const regFieldLbl = document.getElementById("p3-reg-area-field-label");
+        const regFieldInp = document.getElementById("p3-reg-area-detail");
+        const regQ = document.getElementById("p3-reg-question");
+        const recQ = document.getElementById("p3-rec-question");
+
+        if (badge) badge.textContent = info.label;
+        if (sub) sub.textContent = info.subtitle;
+        if (loginAreaName) loginAreaName.textContent = info.label;
+        if (loginBtn) loginBtn.textContent = `ENTRAR COMO ${info.label.toUpperCase()}`;
+        if (regFieldLbl) regFieldLbl.textContent = info.areaFieldLabel;
+        if (regFieldInp) regFieldInp.placeholder = info.areaPlaceholder;
+
+        const optionsHtml = info.questions.map(q => `<option value="${escapeHtml(q)}">${escapeHtml(q)}</option>`).join("");
+        if (regQ) regQ.innerHTML = optionsHtml;
+        if (recQ) recQ.innerHTML = optionsHtml;
+    }
+
+    async function resolveEmailFromIdentifier(identifier) {
+        const clean = (identifier || "").trim();
+        if (!clean) return "";
+        if (clean.includes("@") && clean.includes(".")) return clean;
+
+        const uname = clean.replace(/^@/, "");
+        if (window.sbClient) {
+            const { data } = await window.sbClient
+                .from("profiles")
+                .select("email")
+                .eq("username", uname)
+                .maybeSingle();
+            if (data?.email) return data.email;
         }
-    };
+        return clean;
+    }
 
-    window.openProfileRecoveryModal = function() {
-        const currentRole = document.getElementById("chosen-account-role")?.value || localStorage.getItem(PENDING_PROFILE_STORAGE_KEY) || "agent";
-        const sel = document.getElementById("sep-rec-role");
-        if (sel) sel.value = currentRole;
-        refreshRecoveryModalQuestions();
-        document.getElementById("sep-recovery-modal")?.classList.remove("hidden");
-    };
+    window.submitThreePageLogin = async function() {
+        const msgEl = document.getElementById("p3-login-msg");
+        const identifier = (document.getElementById("p3-login-identifier")?.value || "").trim();
+        const password = document.getElementById("p3-login-password")?.value || "";
+        const chosenArea = getSelectedRole();
 
-    window.closeProfileRecoveryModal = function() {
-        document.getElementById("sep-recovery-modal")?.classList.add("hidden");
-    };
-
-    window.refreshRecoveryModalQuestions = function() {
-        const role = document.getElementById("sep-rec-role")?.value || "agent";
-        const qSel = document.getElementById("sep-rec-q");
-        const title = document.getElementById("sep-rec-title");
-        if (title) title.textContent = `Recuperação • ${(PROFILE_META[role]?.label || role).toUpperCase()}`;
-        if (qSel) {
-            const qs = RECOVERY_QUESTIONS[role] || RECOVERY_QUESTIONS.agent;
-            qSel.innerHTML = qs.map(q => `<option value="${escapeHtml(q)}">${escapeHtml(q)}</option>`).join("");
-        }
-    };
-
-    window.checkProfileRecovery = async function() {
-        const role = document.getElementById("sep-rec-role")?.value || "agent";
-        const uname = (document.getElementById("sep-rec-username")?.value || "").trim().replace(/^@/, "");
-        const q = document.getElementById("sep-rec-q")?.value || "";
-        const a = (document.getElementById("sep-rec-a")?.value || "").trim().toLowerCase();
-        const statusEl = document.getElementById("sep-rec-status");
-
-        if (!uname || !a) {
-            statusEl.textContent = "Preencha usuário e resposta.";
+        if (!identifier || !password) {
+            if (msgEl) msgEl.textContent = "Preencha e-mail/usuário e senha.";
             return;
         }
 
+        if (!window.sbClient?.auth) {
+            if (msgEl) msgEl.textContent = "Cliente de autenticação não encontrado.";
+            return;
+        }
+
+        if (msgEl) msgEl.textContent = "Autenticando...";
+        const email = await resolveEmailFromIdentifier(identifier);
+
+        const { data, error } = await window.sbClient.auth.signInWithPassword({ email, password });
+        if (error) {
+            if (msgEl) msgEl.textContent = `Falha no login: ${error.message}`;
+            return;
+        }
+
+        const uid = data?.user?.id;
+        if (uid) {
+            // Garante que o perfil exista ou tenha account_type salvo se ainda estiver vazio
+            const { data: prof } = await window.sbClient
+                .from("profiles")
+                .select("id, account_type, is_creator")
+                .eq("id", uid)
+                .maybeSingle();
+
+            if (prof && !prof.account_type) {
+                await window.sbClient.from("profiles").update({ account_type: chosenArea }).eq("id", uid);
+            }
+
+            if (typeof window.hydrateAuthenticatedSession === "function") {
+                await window.hydrateAuthenticatedSession(data.user);
+            }
+        }
+
+        if (msgEl) msgEl.textContent = "Login realizado com sucesso!";
+    };
+
+    window.submitThreePageRegister = async function() {
+        const msgEl = document.getElementById("p3-reg-msg");
+        const name = (document.getElementById("p3-reg-name")?.value || "").trim();
+        const username = (document.getElementById("p3-reg-username")?.value || "").trim().replace(/^@/, "").toLowerCase();
+        const email = (document.getElementById("p3-reg-email")?.value || "").trim();
+        const password = document.getElementById("p3-reg-password")?.value || "";
+        const areaDetail = (document.getElementById("p3-reg-area-detail")?.value || "").trim();
+        const question = document.getElementById("p3-reg-question")?.value || "";
+        const answer = (document.getElementById("p3-reg-answer")?.value || "").trim().toLowerCase();
+        const chosenArea = getSelectedRole();
+
+        if (!name || !username || !email || !password) {
+            if (msgEl) msgEl.textContent = "Preencha nome, usuário, e-mail e senha.";
+            return;
+        }
+
+        if (msgEl) msgEl.textContent = "Criando conta...";
+        const answerHash = answer ? btoa(unescape(encodeURIComponent(answer))) : null;
+
+        const { data, error } = await window.sbClient.auth.signUp({
+            email,
+            password,
+            options: {
+                data: {
+                    name,
+                    username,
+                    account_type: chosenArea,
+                    area_detail: areaDetail
+                }
+            }
+        });
+
+        if (error) {
+            if (msgEl) msgEl.textContent = `Erro no cadastro: ${error.message}`;
+            return;
+        }
+
+        const uid = data?.user?.id;
+        if (uid) {
+            await window.sbClient.from("profiles").upsert({
+                id: uid,
+                name,
+                username,
+                email,
+                account_type: chosenArea,
+                area_detail: areaDetail || null,
+                recovery_question: question || null,
+                recovery_answer_hash: answerHash
+            }, { onConflict: "id" });
+
+            if (data?.session && typeof window.hydrateAuthenticatedSession === "function") {
+                await window.hydrateAuthenticatedSession(data.user);
+                return;
+            }
+        }
+
+        if (msgEl) msgEl.textContent = `Cadastro concluído como ${AREAS[chosenArea].label}! Agora faça login na aba 1. LOGIN.`;
+    };
+
+    window.submitThreePageRecoveryCheck = async function() {
+        const msgEl = document.getElementById("p3-rec-msg");
+        const identifier = (document.getElementById("p3-rec-identifier")?.value || "").trim();
+        const question = document.getElementById("p3-rec-question")?.value || "";
+        const answer = (document.getElementById("p3-rec-answer")?.value || "").trim().toLowerCase();
+        const chosenArea = getSelectedRole();
+
+        if (!identifier || !answer) {
+            if (msgEl) msgEl.textContent = "Informe usuário/e-mail e a resposta.";
+            return;
+        }
+
+        const uname = identifier.replace(/^@/, "");
         const { data, error } = await window.sbClient
             .from("profiles")
-            .select("username, account_type, recovery_question, recovery_answer_hash")
-            .eq("username", uname)
+            .select("username, email, account_type, recovery_question, recovery_answer_hash")
+            .or(`username.eq.${uname},email.eq.${identifier}`)
             .maybeSingle();
 
         if (error || !data) {
-            statusEl.textContent = "Usuário não encontrado.";
+            if (msgEl) msgEl.textContent = "Cadastro não encontrado.";
             return;
         }
-        if ((data.account_type || "agent") !== role) {
-            statusEl.textContent = `Conta cadastrada como ${data.account_type || "agent"}, não como ${role}.`;
+
+        if ((data.account_type || "agent") !== chosenArea) {
+            if (msgEl) msgEl.textContent = `Este cadastro pertence à área ${data.account_type || "agent"}, não a ${chosenArea}.`;
             return;
         }
-        const encoded = btoa(unescape(encodeURIComponent(a)));
-        if (data.recovery_question === q && data.recovery_answer_hash === encoded) {
-            statusEl.textContent = "Pergunta e resposta confirmadas para este perfil.";
+
+        const hash = btoa(unescape(encodeURIComponent(answer)));
+        if (data.recovery_question === question && data.recovery_answer_hash === hash) {
+            if (msgEl) msgEl.textContent = "Pergunta e resposta confirmadas! Clique em ENVIAR LINK POR E-MAIL para redefinir a senha.";
         } else {
-            statusEl.textContent = "Resposta de recuperação incorreta.";
+            if (msgEl) msgEl.textContent = "Resposta incorreta para a pergunta selecionada.";
         }
     };
 
-    function hookSessionRolePersistence() {
-        const origHydrate = window.hydrateAuthenticatedSession;
-        if (typeof origHydrate === "function" && !origHydrate.__roleWrapped) {
-            const wrapped = async function(authUser) {
-                const chosenRole =
-                    document.getElementById("chosen-account-role")?.value ||
-                    localStorage.getItem(PENDING_PROFILE_STORAGE_KEY);
-                const recQ = document.getElementById("sep-recovery-question")?.value;
-                const recA = (document.getElementById("sep-recovery-answer")?.value || "").trim().toLowerCase();
+    window.submitThreePageResetEmail = async function() {
+        const msgEl = document.getElementById("p3-rec-msg");
+        const identifier = (document.getElementById("p3-rec-identifier")?.value || "").trim();
+        const email = await resolveEmailFromIdentifier(identifier);
 
-                if (authUser?.id && chosenRole) {
-                    const { data: existingProf } = await window.sbClient
-                        .from("profiles")
-                        .select("account_type, recovery_answer_hash")
-                        .eq("id", authUser.id)
-                        .maybeSingle();
-
-                    const updatePayload = {};
-                    // Se o perfil ainda está no default 'agent' e o usuário escolheu outro na aba de cadastro, aplica o perfil escolhido
-                    if ((!existingProf?.account_type || existingProf.account_type === "agent") && chosenRole !== "agent") {
-                        updatePayload.account_type = chosenRole;
-                    } else if (!existingProf?.account_type) {
-                        updatePayload.account_type = chosenRole;
-                    }
-
-                    if (recQ && recA && !existingProf?.recovery_answer_hash) {
-                        updatePayload.recovery_question = recQ;
-                        updatePayload.recovery_answer_hash = btoa(unescape(encodeURIComponent(recA)));
-                    }
-
-                    if (Object.keys(updatePayload).length > 0) {
-                        await window.sbClient.from("profiles").update(updatePayload).eq("id", authUser.id);
-                    }
-                }
-
-                await origHydrate.call(this, authUser);
-                localStorage.removeItem(PENDING_PROFILE_STORAGE_KEY);
-                applyRoleVisibility();
-            };
-            wrapped.__roleWrapped = true;
-            window.hydrateAuthenticatedSession = wrapped;
-        }
-    }
-
-    function applyRoleVisibility() {
-        const p = window.currentUserProfile;
-        if (!p) return;
-        const acc = p.account_type || "agent";
-        const isAg = acc === "agent";
-
-        // Boletins de ocorrência só podem ser acessados por agentes (de qualquer divisão)
-        const boNav = document.getElementById("nav-bo-occurrences");
-        if (boNav) boNav.classList.toggle("hidden", !isAg);
-
-        // Ferramentas internas exclusivas de agentes
-        ["nav-dossiers", "nav-occurrences", "nav-fbidocs", "nav-arsenal", "nav-chat", "nav-comms", "nav-productivity"].forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.classList.toggle("hidden", !isAg);
-        });
-    }
-
-    // ------------------------------------------------------------------------
-    // 2. ABAS DEDICADAS (PRODUTIVIDADE & BOLETINS) SEM ESCONDER OUTROS PAINÉIS
-    // ------------------------------------------------------------------------
-    function injectDedicatedWorkspaces() {
-        const sidebarNav = document.querySelector("aside nav");
-        const appContainer = document.querySelector("#app-screen > div.flex-1") || document.getElementById("app-screen");
-        if (!sidebarNav || !appContainer || document.getElementById("nav-bo-occurrences")) return;
-
-        sidebarNav.insertAdjacentHTML("beforeend", `
-            <button type="button" id="nav-productivity"
-                class="w-auto lg:w-full text-left px-3 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-900/70 flex items-center gap-2 transition">
-                <i data-lucide="trending-up" class="w-4 h-4 shrink-0 text-amber-400"></i> <span>PRODUTIVIDADE</span>
-            </button>
-            <button type="button" id="nav-bo-occurrences"
-                class="w-auto lg:w-full text-left px-3 py-2 rounded-xl text-blue-300 hover:bg-slate-900/70 flex items-center gap-2 transition">
-                <i data-lucide="file-warning" class="w-4 h-4 shrink-0 text-blue-400"></i> <span>BOLETINS DE OCORRÊNCIA</span>
-            </button>
-        `);
-
-        appContainer.insertAdjacentHTML("beforeend", `
-            <main id="workspace-productivity" class="hidden flex-1 w-full p-4 sm:p-6 space-y-6">
-                <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <div class="glass-panel rounded-2xl p-4 border border-amber-500/40">
-                        <span class="text-[10px] font-mono-tech text-amber-400 uppercase">Reputação (REP)</span>
-                        <span id="prod-kpi-rep" class="text-2xl font-bold text-white font-mono-tech block mt-1">0 REP</span>
-                    </div>
-                    <div class="glass-panel rounded-2xl p-4 border border-slate-800">
-                        <span class="text-[10px] font-mono-tech text-blue-400 uppercase">Salário-Base</span>
-                        <span id="prod-kpi-base" class="text-2xl font-bold text-white font-mono-tech block mt-1">R$ 0,00</span>
-                    </div>
-                    <div class="glass-panel rounded-2xl p-4 border border-slate-800">
-                        <span class="text-[10px] font-mono-tech text-emerald-400 uppercase">Ganhos por Atividades</span>
-                        <span id="prod-kpi-bonus" class="text-2xl font-bold text-emerald-300 font-mono-tech block mt-1">+ R$ 0,00</span>
-                    </div>
-                    <div class="glass-panel rounded-2xl p-4 border border-emerald-500/50 bg-emerald-950/20">
-                        <span class="text-[10px] font-mono-tech text-emerald-300 uppercase">Total Calculado</span>
-                        <span id="prod-kpi-total" class="text-2xl font-bold text-white font-mono-tech block mt-1">R$ 0,00</span>
-                    </div>
-                </section>
-
-                <section class="glass-panel rounded-2xl p-4 border border-slate-800 space-y-2">
-                    <h3 class="text-xs font-mono-tech text-amber-300 uppercase font-bold">
-                        Valor em Tempo Real por Categoria (REP & Acréscimo)
-                    </h3>
-                    <div id="prod-live-values-table" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs"></div>
-                </section>
-
-                <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                    <section class="lg:col-span-5 glass-panel rounded-2xl p-5 border border-slate-800 space-y-3 h-fit">
-                        <h3 class="text-sm font-bold text-white uppercase">Registrar Atividade Realizada</h3>
-                        <form onsubmit="handleMemberAddActivity(event)" class="space-y-3">
-                            <select id="prod-cat-select" onchange="renderSelectedItemLiveValue()" required
-                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></select>
-                            <div id="prod-selected-item-badge" class="bg-slate-950 border border-blue-500/30 rounded-xl px-3 py-2 text-xs font-mono-tech text-blue-300">
-                                Valor do item: -- REP | +R$ 0,00
-                            </div>
-                            <input type="text" id="prod-act-title" required placeholder="Título da atividade"
-                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
-                            <textarea id="prod-act-desc" rows="3" required placeholder="O que foi realizado..."
-                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></textarea>
-                            <input type="file" id="prod-act-file" required accept="image/png,image/jpeg"
-                                class="w-full text-xs text-slate-300 bg-slate-950 border border-slate-700 rounded-xl p-1.5">
-                            <button type="submit" id="btn-prod-add" class="w-full accent-btn text-white font-semibold py-2.5 rounded-xl text-xs font-mono-tech uppercase">
-                                ENVIAR ATIVIDADE
-                            </button>
-                        </form>
-                    </section>
-
-                    <section class="lg:col-span-7 glass-panel rounded-2xl p-5 border border-slate-800 space-y-3">
-                        <h3 class="text-sm font-bold text-white uppercase">Meus Registros na Produtividade</h3>
-                        <div id="prod-my-list" class="space-y-2.5 max-h-[520px] overflow-y-auto"></div>
-                    </section>
-                </div>
-
-                <section id="prod-command-box" class="hidden grid-cols-1 lg:grid-cols-12 gap-6 pt-2">
-                    <div class="lg:col-span-7 glass-panel rounded-2xl p-5 border border-amber-500/40 space-y-3">
-                        <h3 class="text-sm font-bold text-amber-300 uppercase">
-                            Conferência (Admin Suprema & Líderes)
-                        </h3>
-                        <div id="prod-command-queue" class="space-y-3 max-h-[520px] overflow-y-auto"></div>
-                    </div>
-                    <div class="lg:col-span-5 glass-panel rounded-2xl p-5 border border-emerald-500/30 space-y-3 h-fit">
-                        <h3 class="text-xs font-mono-tech text-emerald-300 uppercase font-bold">
-                            Configurar REP e Acréscimo (Admin Suprema & Líderes)
-                        </h3>
-                        <div id="prod-command-rules" class="space-y-2"></div>
-                    </div>
-                </section>
-            </main>
-
-            <main id="workspace-bo-occurrences" class="hidden flex-1 w-full p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <section class="lg:col-span-5 glass-panel rounded-2xl p-5 border border-slate-800 space-y-4 h-fit">
-                    <h2 class="text-sm font-bold text-white uppercase">Registrar Boletim de Ocorrência</h2>
-                    <form onsubmit="handleRegisterOccurrence(event)" class="space-y-3">
-                        <div>
-                            <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Ocorrência (Obrigatório)</label>
-                            <input type="text" id="bo-incident-type" required placeholder="Ex: Furto, Ameaça, Fraude..."
-                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
-                        </div>
-                        <div>
-                            <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Lugar Onde Foi Cometida (Obrigatório)</label>
-                            <input type="text" id="bo-incident-location" required placeholder="Local exato ou referência"
-                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
-                        </div>
-                        <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
-                            <label class="flex items-center gap-2 text-xs text-amber-300 font-mono-tech cursor-pointer">
-                                <input type="checkbox" id="bo-is-anonymous" onchange="toggleAnonymousBoFields()" class="rounded">
-                                <span>Denúncia anônima (+)</span>
-                            </label>
-                            <div id="bo-identified-box" class="space-y-2">
-                                <input type="text" id="bo-reporter-name" placeholder="Nome da pessoa"
-                                    class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
-                                <input type="url" id="bo-community-url" placeholder="Link do perfil na comunidade (https://...)"
-                                    class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
-                            </div>
-                        </div>
-                        <div>
-                            <label class="block text-[11px] font-mono-tech text-slate-400 uppercase mb-1">Relato</label>
-                            <textarea id="bo-narrative" rows="3" required placeholder="Descreva os fatos..."
-                                class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"></textarea>
-                        </div>
-                        <button type="submit" class="w-full accent-btn text-white font-semibold py-2.5 rounded-xl text-xs font-mono-tech uppercase">
-                            REGISTRAR BOLETIM
-                        </button>
-                    </form>
-                </section>
-
-                <section class="lg:col-span-7 glass-panel rounded-2xl p-5 border border-slate-800 space-y-4">
-                    <div class="flex items-center justify-between">
-                        <h2 class="text-sm font-bold text-white uppercase">Boletins Registrados (Somente Agentes)</h2>
-                        <button type="button" onclick="loadBoOccurrences()" class="px-3 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono-tech text-white">ATUALIZAR</button>
-                    </div>
-                    <div id="bo-feed-list" class="space-y-3 max-h-[600px] overflow-y-auto"></div>
-                </section>
-            </main>
-        `);
-
-        // Alterna apenas entre os dois painéis novos sem mexer no restante da tela
-        const navProd = document.getElementById("nav-productivity");
-        const navBo = document.getElementById("nav-bo-occurrences");
-        const pProd = document.getElementById("workspace-productivity");
-        const pBo = document.getElementById("workspace-bo-occurrences");
-
-        navProd?.addEventListener("click", async () => {
-            pBo?.classList.add("hidden");
-            pProd?.classList.remove("hidden");
-            await window.loadProductivityArea();
-            if (window.lucide) window.lucide.createIcons();
-        });
-
-        navBo?.addEventListener("click", async () => {
-            pProd?.classList.add("hidden");
-            pBo?.classList.remove("hidden");
-            await window.loadBoOccurrences();
-            if (window.lucide) window.lucide.createIcons();
-        });
-
-        document.addEventListener("click", (ev) => {
-            const clickedBtn = ev.target.closest("aside nav button");
-            if (!clickedBtn) return;
-            if (clickedBtn.id !== "nav-productivity" && clickedBtn.id !== "nav-bo-occurrences") {
-                pProd?.classList.add("hidden");
-                pBo?.classList.add("hidden");
-            }
-        });
-    }
-
-    // ------------------------------------------------------------------------
-    // 3. REGISTRO DE BOLETIM COM citizen_id GARANTIDO
-    // ------------------------------------------------------------------------
-    window.toggleAnonymousBoFields = function() {
-        const isAnon = Boolean(document.getElementById("bo-is-anonymous")?.checked);
-        document.getElementById("bo-identified-box")?.classList.toggle("hidden", isAnon);
-    };
-
-    window.handleRegisterOccurrence = async function(e) {
-        e.preventDefault();
-
-        const { data: authData } = await window.sbClient.auth.getUser();
-        const uid = authData?.user?.id || window.currentUserProfile?.id;
-        if (!uid) {
-            showToast("Sessão expirada. Faça login novamente.");
+        if (!email || !email.includes("@")) {
+            if (msgEl) msgEl.textContent = "Informe um e-mail válido para enviar o link de recuperação.";
             return;
         }
 
-        const incidentType = (document.getElementById("bo-incident-type")?.value || "").trim();
-        const incidentLocation = (document.getElementById("bo-incident-location")?.value || "").trim();
-        const narrative = (document.getElementById("bo-narrative")?.value || "").trim();
-        const isAnonymous = Boolean(document.getElementById("bo-is-anonymous")?.checked);
-        const reporterName = isAnonymous
-            ? null
-            : ((document.getElementById("bo-reporter-name")?.value || "").trim() || window.currentUserProfile?.name || window.currentUserProfile?.username || "Usuário");
-        const communityUrl = isAnonymous ? null : ((document.getElementById("bo-community-url")?.value || "").trim() || null);
-
-        if (!incidentType || !incidentLocation) {
-            showToast("Ocorrência e lugar onde foi cometida são obrigatórios.");
-            return;
-        }
-
-        const protocol = `BO-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
-
-        const { error } = await window.sbClient
-            .from("citizen_occurrences")
-            .insert({
-                protocol_number: protocol,
-                citizen_id: uid,
-                reporter_id: uid,
-                reporter_profile_type: window.currentUserProfile?.account_type || "citizen",
-                is_anonymous: isAnonymous,
-                reporter_name: reporterName,
-                community_profile_url: communityUrl,
-                incident_type: incidentType,
-                incident_location: incidentLocation,
-                narrative,
-                status: "AGUARDANDO AGENTES"
-            });
-
+        const { error } = await window.sbClient.auth.resetPasswordForEmail(email);
         if (error) {
-            showToast(`Erro ao registrar boletim: ${error.message}`);
-            return;
+            if (msgEl) msgEl.textContent = `Erro ao enviar e-mail: ${error.message}`;
+        } else {
+            if (msgEl) msgEl.textContent = `Link de recuperação enviado para ${email}.`;
         }
-
-        e.target.reset();
-        toggleAnonymousBoFields();
-        await window.loadBoOccurrences();
-        showToast(`Boletim ${protocol} registrado com sucesso!`);
     };
 
-    window.loadBoOccurrences = async function() {
-        const listEl = document.getElementById("bo-feed-list");
-        if (!listEl) return;
+    // ------------------------------------------------------------------------
+    // ADMIN SUPREMA: RELACIONAR QUALQUER LOGIN A QUALQUER ÁREA
+    // ------------------------------------------------------------------------
+    function injectAdminSupremaRoleLinker() {
+        if (!window.currentUserProfile?.is_creator) return;
+        const admContainer = document.getElementById("workspace-adm") || document.getElementById("tab-adm") || document.querySelector("[id*='adm']");
+        if (!admContainer || document.getElementById("admin-suprema-role-linker")) return;
 
-        if (!isAgentAccount()) {
-            listEl.innerHTML = `
-                <div class="bg-slate-950 border border-amber-500/30 rounded-xl p-4 text-xs font-mono-tech text-amber-200">
-                    Boletim enviado. A consulta de boletins registrados é permitida apenas para agentes (de qualquer divisão).
-                </div>
-            `;
-            return;
-        }
+        const box = document.createElement("div");
+        box.id = "admin-suprema-role-linker";
+        box.className = "glass-panel rounded-2xl p-4 border border-amber-500/40 space-y-3 mt-4";
+        box.innerHTML = `
+            <div class="flex items-center justify-between">
+                <h3 class="text-xs font-mono-tech text-amber-300 uppercase font-bold">
+                    Admin Suprema • Relacionar Login a Qualquer Área (Independente da Escolha)
+                </h3>
+                <button type="button" onclick="loadAdminSupremaRoleUsers()" class="px-2.5 py-1 rounded bg-slate-800 text-[10px] font-mono-tech text-white">ATUALIZAR</button>
+            </div>
+            <div id="admin-suprema-users-linker-list" class="space-y-2 max-h-72 overflow-y-auto text-xs"></div>
+        `;
+        admContainer.appendChild(box);
+        loadAdminSupremaRoleUsers();
+    }
+
+    window.loadAdminSupremaRoleUsers = async function() {
+        const listEl = document.getElementById("admin-suprema-users-linker-list");
+        if (!listEl || !window.currentUserProfile?.is_creator) return;
 
         const { data, error } = await window.sbClient
-            .from("citizen_occurrences")
-            .select("*")
-            .order("created_at", { ascending: false });
+            .from("profiles")
+            .select("id, name, username, email, account_type")
+            .order("username", { ascending: true });
 
         if (error) {
-            listEl.innerHTML = `<p class="text-xs text-red-400">Erro: ${escapeHtml(error.message)}</p>`;
+            listEl.innerHTML = `<p class="text-red-400">${escapeHtml(error.message)}</p>`;
             return;
         }
 
-        window.occurrencesCache = data || [];
-        listEl.innerHTML = window.occurrencesCache.length
-            ? window.occurrencesCache.map(o => {
-                const anonBadge = o.is_anonymous
-                    ? `<span class="px-2 py-0.5 rounded bg-amber-950 text-amber-300 font-mono-tech text-[10px] font-bold">+ DENÚNCIA ANÔNIMA</span>`
-                    : `<span class="text-xs font-bold text-emerald-300">${escapeHtml(o.reporter_name || "Não informado")}</span>`;
-
-                const linkHtml = (!o.is_anonymous && o.community_profile_url)
-                    ? `<a href="${escapeHtml(o.community_profile_url)}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-mono-tech text-blue-400 underline block">Perfil na comunidade: ${escapeHtml(o.community_profile_url)}</a>`
-                    : "";
-
-                return `
-                    <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-4 space-y-2">
-                        <div class="flex items-center justify-between text-xs font-mono-tech">
-                            <span class="text-amber-300 font-bold">${escapeHtml(o.protocol_number)} • ${escapeHtml(o.status)}</span>
-                            ${anonBadge}
-                        </div>
-                        <p class="text-sm font-bold text-white">Ocorrência: ${escapeHtml(o.incident_type)}</p>
-                        <p class="text-xs font-mono-tech text-slate-300">Lugar: ${escapeHtml(o.incident_location)}</p>
-                        ${linkHtml}
-                        <p class="text-xs text-slate-300">${escapeHtml(o.narrative)}</p>
-                    </div>
-                `;
-            }).join("")
-            : `<p class="text-xs font-mono-tech text-slate-500">Nenhum boletim registrado.</p>`;
-    };
-
-    // ------------------------------------------------------------------------
-    // 4. PRODUTIVIDADE (REP & SALÁRIO)
-    // ------------------------------------------------------------------------
-    window.renderSelectedItemLiveValue = function() {
-        const catId = document.getElementById("prod-cat-select")?.value;
-        const badge = document.getElementById("prod-selected-item-badge");
-        const cat = window.activityCategoriesCache.find(c => c.id === catId);
-        if (!badge) return;
-        if (!cat) {
-            badge.textContent = "Valor do item: -- REP | +R$ 0,00";
-            return;
-        }
-        badge.textContent = `${cat.label}: ${cat.rep_points} REP | +R$ ${Number(cat.salary_bonus).toFixed(2)}`;
-    };
-
-    window.handleMemberAddActivity = async function(e) {
-        e.preventDefault();
-        const btn = document.getElementById("btn-prod-add");
-        const file = document.getElementById("prod-act-file")?.files?.[0];
-        if (!file || !["image/png", "image/jpeg"].includes(file.type)) {
-            showToast("Anexe uma imagem PNG ou JPG.");
-            return;
-        }
-
-        btn.disabled = true;
-        try {
-            let ocrText = "Comprovante anexado.";
-            if (typeof window.Tesseract !== "undefined") {
-                try {
-                    const res = await window.Tesseract.recognize(file, "por+eng");
-                    ocrText = (res?.data?.text || "").trim().replace(/\s+/g, " ").slice(0, 500) || ocrText;
-                } catch (_) {}
-            }
-
-            const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-            const path = `activities/${window.currentUserProfile.id}/${Date.now()}_${safeName}`;
-            const { error: upErr } = await window.sbClient.storage.from(EVIDENCE_BUCKET).upload(path, file);
-            if (upErr) { showToast(upErr.message); return; }
-
-            const { error } = await window.sbClient.from("agent_activities").insert({
-                agent_id: window.currentUserProfile.id,
-                category_id: document.getElementById("prod-cat-select").value,
-                title: document.getElementById("prod-act-title").value.trim(),
-                description: document.getElementById("prod-act-desc").value.trim(),
-                evidence_path: path,
-                evidence_name: file.name,
-                evidence_mime: file.type,
-                ocr_extracted_text: ocrText,
-                status: "PENDENTE"
-            });
-
-            if (error) { showToast(error.message); return; }
-            e.target.reset();
-            await window.loadProductivityArea();
-            showToast("Atividade enviada na aba Produtividade!");
-        } finally {
-            btn.disabled = false;
-        }
-    };
-
-    window.loadProductivityArea = async function() {
-        if (!window.currentUserProfile?.id) return;
-        const canCmd = isCommandAuthority();
-        const cmdBox = document.getElementById("prod-command-box");
-        if (cmdBox) {
-            cmdBox.classList.toggle("hidden", !canCmd);
-            cmdBox.classList.toggle("grid", canCmd);
-        }
-
-        const [catsRes, mineRes, profRes] = await Promise.all([
-            window.sbClient.from("activity_categories_config").select("*").eq("active", true).order("rep_points", { ascending: true }),
-            window.sbClient.from("agent_activities").select("*, activity_categories_config(label, rep_points, salary_bonus)").eq("agent_id", window.currentUserProfile.id).order("created_at", { ascending: false }),
-            window.sbClient.from("profiles").select("total_rep, base_salary").eq("id", window.currentUserProfile.id).single()
-        ]);
-
-        window.activityCategoriesCache = catsRes.data || [];
-        window.myActivitiesCache = mineRes.data || [];
-
-        const liveTable = document.getElementById("prod-live-values-table");
-        if (liveTable) {
-            liveTable.innerHTML = window.activityCategoriesCache.map(c => `
-                <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5">
-                    <p class="font-bold text-white truncate">${escapeHtml(c.label)}</p>
-                    <p class="font-mono-tech text-[11px] text-amber-300 mt-0.5">${c.rep_points} REP • +R$ ${Number(c.salary_bonus).toFixed(2)}</p>
+        const roles = ["citizen", "agent", "prosecutor", "judge", "lawyer"];
+        listEl.innerHTML = (data || []).map(u => `
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+                <div>
+                    <p class="font-bold text-white">${escapeHtml(u.name || u.username)} <span class="text-slate-400 font-mono-tech">@${escapeHtml(u.username || "")}</span></p>
+                    <p class="text-[10px] font-mono-tech text-slate-400">${escapeHtml(u.email || "")}</p>
                 </div>
-            `).join("");
-        }
-
-        const sel = document.getElementById("prod-cat-select");
-        if (sel) {
-            sel.innerHTML = window.activityCategoriesCache.map(c =>
-                `<option value="${c.id}">${escapeHtml(c.label)} (${c.rep_points} REP / +R$ ${Number(c.salary_bonus).toFixed(2)})</option>`
-            ).join("");
-            renderSelectedItemLiveValue();
-        }
-
-        const baseSalary = Number(profRes.data?.base_salary || 0);
-        const totalRep = Number(profRes.data?.total_rep || 0);
-        const approvedBonus = window.myActivitiesCache
-            .filter(a => a.status === "VISTO_APROVADO")
-            .reduce((sum, a) => sum + Number(a.bonus_awarded || 0), 0);
-
-        document.getElementById("prod-kpi-rep").textContent = `${totalRep} REP`;
-        document.getElementById("prod-kpi-base").textContent = `R$ ${baseSalary.toFixed(2)}`;
-        document.getElementById("prod-kpi-bonus").textContent = `+ R$ ${approvedBonus.toFixed(2)}`;
-        document.getElementById("prod-kpi-total").textContent = `R$ ${(baseSalary + approvedBonus).toFixed(2)}`;
-
-        document.getElementById("prod-my-list").innerHTML = window.myActivitiesCache.length
-            ? window.myActivitiesCache.map(a => `
-                <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-1">
-                    <div class="flex justify-between text-xs">
-                        <span class="font-bold text-white">${escapeHtml(a.title)}</span>
-                        <span class="font-mono-tech ${a.status === "VISTO_APROVADO" ? "text-emerald-400" : "text-amber-300"}">${escapeHtml(a.status)}</span>
-                    </div>
-                    <p class="text-[11px] font-mono-tech text-blue-300">${escapeHtml(a.activity_categories_config?.label || "")} • +${a.rep_awarded} REP | +R$ ${Number(a.bonus_awarded).toFixed(2)}</p>
-                    <p class="text-xs text-slate-300">${escapeHtml(a.description)}</p>
+                <div class="flex items-center gap-2">
+                    <select id="link-role-${u.id}" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono-tech text-amber-300">
+                        ${roles.map(r => `<option value="${r}" ${(u.account_type || "agent") === r ? "selected" : ""}>${AREAS[r].label}</option>`).join("")}
+                    </select>
+                    <button type="button" onclick="adminLinkUserArea('${u.id}')" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-mono-tech font-bold">
+                        VINCULAR
+                    </button>
                 </div>
-            `).join("")
-            : `<p class="text-xs text-slate-500">Nenhuma atividade registrada.</p>`;
-
-        if (canCmd) {
-            if (typeof window.refreshProfilesDirectory === "function") await window.refreshProfilesDirectory(false);
-            const { data: allActs } = await window.sbClient
-                .from("agent_activities")
-                .select("*, activity_categories_config(label)")
-                .order("created_at", { ascending: false });
-            window.commandActivitiesCache = allActs || [];
-
-            document.getElementById("prod-command-queue").innerHTML = window.commandActivitiesCache.map(a => {
-                const author = window.allProfilesMap ? window.allProfilesMap.get(a.agent_id) : null;
-                const isSelf = a.agent_id === window.currentUserProfile.id;
-                return `
-                    <div class="bg-slate-950 border border-slate-800 rounded-xl p-3.5 space-y-2">
-                        <div class="flex justify-between text-xs">
-                            <span class="font-bold text-white">@${escapeHtml(author?.username || "membro")} • ${escapeHtml(a.title)}</span>
-                            <span class="font-mono-tech text-amber-300">${escapeHtml(a.status)}</span>
-                        </div>
-                        <p class="text-xs text-slate-300">${escapeHtml(a.description)}</p>
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                            <button type="button" onclick="downloadStorageFile('${EVIDENCE_BUCKET}', '${escapeHtml(a.evidence_path)}', '${escapeHtml(a.evidence_name)}')"
-                                class="px-2.5 py-1 rounded bg-slate-800 text-blue-300 text-[10px] font-mono-tech">COMPROVANTE</button>
-                            ${a.status === "PENDENTE" && !isSelf ? `
-                                <div class="flex gap-2">
-                                    <button type="button" onclick="markActivityAsSeen('${a.id}', 'VISTO_APROVADO')"
-                                        class="px-2.5 py-1 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">MARCAR COMO VISTO</button>
-                                    <button type="button" onclick="markActivityAsSeen('${a.id}', 'RECUSADA')"
-                                        class="px-2.5 py-1 rounded bg-red-700 text-white text-[10px] font-mono-tech">RECUSAR</button>
-                                </div>
-                            ` : ""}
-                        </div>
-                    </div>
-                `;
-            }).join("");
-
-            document.getElementById("prod-command-rules").innerHTML = window.activityCategoriesCache.map(c => `
-                <div class="flex items-center gap-2 bg-slate-950 p-2 rounded-lg border border-slate-800 text-xs">
-                    <span class="flex-1 text-white truncate">${escapeHtml(c.label)}</span>
-                    <input type="number" id="rule-rep-${c.id}" value="${c.rep_points}" class="w-16 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-amber-300 font-mono-tech">
-                    <input type="number" step="0.01" id="rule-sal-${c.id}" value="${c.salary_bonus}" class="w-20 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-emerald-300 font-mono-tech">
-                    <button type="button" onclick="updateCategoryValuesCommand('${c.id}')" class="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">SALVAR</button>
-                </div>
-            `).join("");
-        }
+            </div>
+        `).join("");
     };
 
-    window.markActivityAsSeen = async function(actId, newStatus) {
-        if (!isCommandAuthority()) {
-            showToast("Apenas Admin Suprema e Líderes podem marcar como visto.");
+    window.adminLinkUserArea = async function(userId) {
+        if (!window.currentUserProfile?.is_creator) return;
+        const selRole = document.getElementById(`link-role-${userId}`)?.value || "agent";
+        const { error } = await window.sbClient
+            .from("profiles")
+            .update({ account_type: selRole })
+            .eq("id", userId);
+
+        if (error) {
+            showToast(`Erro ao relacionar login: ${error.message}`);
             return;
         }
-        const { error } = await window.sbClient.from("agent_activities").update({
-            status: newStatus,
-            reviewed_by: window.currentUserProfile.id,
-            reviewed_at: new Date().toISOString()
-        }).eq("id", actId);
-        if (error) { showToast(error.message); return; }
-        await window.loadProductivityArea();
-        showToast("Atividade conferida e ganho calculado!");
+        showToast(`Login vinculado à área ${AREAS[selRole]?.label || selRole}!`);
     };
 
-    window.updateCategoryValuesCommand = async function(catId) {
-        if (!isCommandAuthority()) {
-            showToast("Apenas Admin Suprema e Líderes podem alterar valores.");
-            return;
-        }
-        const repVal = parseInt(document.getElementById(`rule-rep-${catId}`).value, 10) || 0;
-        const salVal = parseFloat(document.getElementById(`rule-sal-${catId}`).value) || 0;
-        const { error } = await window.sbClient.from("activity_categories_config").update({
-            rep_points: repVal,
-            salary_bonus: salVal,
-            updated_by: window.currentUserProfile.id,
-            updated_at: new Date().toISOString()
-        }).eq("id", catId);
-        if (error) { showToast(error.message); return; }
-        await window.loadProductivityArea();
-        showToast("Valores de REP e salário atualizados!");
-    };
+    const origHydrate = window.hydrateAuthenticatedSession;
+    if (typeof origHydrate === "function" && !origHydrate.__v3Hooked) {
+        const hooked = async function(authUser) {
+            await origHydrate.call(this, authUser);
+            injectAdminSupremaRoleLinker();
+        };
+        hooked.__v3Hooked = true;
+        window.hydrateAuthenticatedSession = hooked;
+    }
 
     function boot() {
-        createSeparateAuthTabs();
-        injectDedicatedWorkspaces();
-        hookSessionRolePersistence();
-        applyRoleVisibility();
-        if (window.lucide) window.lucide.createIcons();
+        buildThreeAuthPages();
+        injectAdminSupremaRoleLinker();
     }
 
     if (document.readyState === "loading") {
@@ -804,3 +572,5 @@
         boot();
     }
 })();
+
+
