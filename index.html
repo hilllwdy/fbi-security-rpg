@@ -568,6 +568,8 @@
                                 </div>
                             </div>
 
+                            <div id="dossier-prod-box" class="hidden bg-slate-950/80 border border-amber-500/40 rounded-xl p-4 space-y-2"></div>
+
                             <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-4 space-y-3">
                                 <div class="flex items-center justify-between">
                                     <h3 class="text-[11px] font-mono-tech uppercase text-blue-400 font-bold">Membros Vinculados ao Dossiê</h3>
@@ -1078,8 +1080,8 @@
                 <section class="lg:col-span-7 glass-panel rounded-2xl p-5 border border-slate-800 space-y-4">
                     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
                         <div>
-                            <h3 class="text-sm font-mono-tech uppercase tracking-wider text-blue-400 font-bold">Diretório Completo de Agentes</h3>
-                            <p class="text-[11px] font-mono-tech text-slate-400">Clique no agente para ver a ficha completa ou envie solicitação de amizade</p>
+                            <h3 class="text-sm font-mono-tech uppercase tracking-wider text-blue-400 font-bold">Diretório de Contatos</h3>
+                            <p class="text-[11px] font-mono-tech text-slate-400">Clique no contato para ver a ficha ou envie solicitação de amizade</p>
                         </div>
                         <input type="text" id="search-agents-input" oninput="renderAgentsDirectoryForFriends()" placeholder="Buscar @usuário..."
                             class="bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white font-mono-tech w-48">
@@ -1865,7 +1867,8 @@
                 await loadNotifications();
                 return;
             }
-            if (currentUserProfile && !isAgentAccount() && tab !== "profile" && tab !== "support") {
+            const chatTab = tab === "chat" || tab === "comms";
+            if (currentUserProfile && !isAgentAccount() && tab !== "profile" && tab !== "support" && !(chatTab && canUseChat())) {
                 showToast("Área exclusiva dos agentes.");
                 return;
             }
@@ -2253,6 +2256,7 @@
 
             const accessible = (rows || []).filter(d => canViewDossier(d, currentUserProfile));
             dossiersCache = accessible;
+            await loadDossierSituations();
 
             document.getElementById("accessible-dossiers-count").textContent = String(accessible.length);
             document.getElementById("stat-active-cases").textContent = String(
@@ -2296,6 +2300,7 @@
                         </div>
                         <p class="text-xs font-bold text-white truncate">${escapeHtml(d.title)}</p>
                         <p class="text-[10px] font-mono-tech text-slate-400 mt-1 truncate">Criado por @${escapeHtml(creatorName)}</p>
+                        ${dossierBadge(d.id)}
                     </button>
                 `;
             }).join("");
@@ -2358,7 +2363,7 @@
                 activeDossierId = created.id;
                 await loadDossiers();
                 flashAutoSaveStatus("DOSSIÊ SALVO");
-                showToast("Dossiê registrado com sucesso e membros notificados.");
+                showToast("Dossiê registrado, membros notificados e lançamento enviado para conferência.");
             } finally {
                 btn.disabled = false;
             }
@@ -2405,7 +2410,7 @@
                 }).join("")
                 : `<span class="text-[11px] font-mono-tech text-slate-500">Nenhum membro individual listado.</span>`;
 
-            await loadDossierAttachments(dossier.id);
+            await Promise.all([loadDossierAttachments(dossier.id), renderDossierProdBox(dossier.id)]);
             lucide.createIcons();
         };
 
@@ -3469,7 +3474,7 @@
                             ${renderAvatarHtml(sender, "w-8 h-8", "text-[11px]")}
                             <div class="min-w-0">
                                 <p class="text-xs font-bold text-white truncate">${escapeHtml(sender?.name || "Agente")}</p>
-                                <p class="text-[10px] font-mono-tech text-blue-400 truncate">@${escapeHtml(sender?.username || "usuario")} • ${escapeHtml(sender?.division || "")}</p>
+                                <p class="text-[10px] font-mono-tech text-blue-400 truncate">@${escapeHtml(sender?.username || "usuario")} • ${escapeHtml(legalLabel(sender) || sender?.division || "")}</p>
                             </div>
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">
@@ -3524,7 +3529,7 @@
                                     <span class="text-xs font-bold text-white truncate">${escapeHtml(friend.name)}</span>
                                     <span class="text-[11px] font-mono-tech text-blue-400">@${escapeHtml(friend.username)}</span>
                                 </div>
-                                <p class="text-[10px] font-mono-tech text-slate-400 truncate">Clique para abrir no Chat • ${escapeHtml(friend.division)}</p>
+                                <p class="text-[10px] font-mono-tech text-slate-400 truncate">Clique para abrir no Chat • ${escapeHtml(legalLabel(friend) || friend.division)}</p>
                             </div>
                         </button>
                         <button type="button" onclick="toggleFavoriteFriend('${escapeHtml(fid)}')" title="Destacar como amigo favorito"
@@ -3582,7 +3587,7 @@
                                 <span class="w-2 h-2 rounded-full shrink-0 ${isOnline ? "bg-emerald-400" : "bg-slate-600"}"></span>
                             </div>
                             <p class="text-[11px] font-mono-tech text-blue-400 truncate">@${escapeHtml(friend.username)}</p>
-                            <p class="text-[10px] font-mono-tech text-slate-400 truncate">${escapeHtml(friend.rank)} • ${escapeHtml(friend.division)}</p>
+                            <p class="text-[10px] font-mono-tech text-slate-400 truncate">${escapeHtml(contactLine(friend))}</p>
                         </div>
                     </button>
                 `;
@@ -3601,11 +3606,11 @@
             const filter = (document.getElementById("search-agents-input")?.value || "").trim().toLowerCase().replace(/^@/, "");
             const me = currentUserProfile.id;
             const agents = Array.from(allProfilesMap.values())
-                .filter(p => p.id !== me && isAgentAccount(p))
+                .filter(canBeContact)
                 .filter(p => !filter || p.username.toLowerCase().includes(filter) || p.name.toLowerCase().includes(filter));
 
             if (!agents.length) {
-                listEl.innerHTML = `<p class="text-[11px] font-mono-tech text-slate-500">Nenhum agente encontrado.</p>`;
+                listEl.innerHTML = `<p class="text-[11px] font-mono-tech text-slate-500">Nenhum contato encontrado.</p>`;
                 return;
             }
 
@@ -3632,7 +3637,7 @@
                             ${renderAvatarHtml(a, "w-9 h-9", "text-xs")}
                             <div class="min-w-0 flex-1">
                                 <p class="text-xs font-bold text-white truncate hover:text-blue-300">${escapeHtml(a.name)}</p>
-                                <p class="text-[10px] font-mono-tech text-blue-400 truncate">@${escapeHtml(a.username)} • ${escapeHtml(a.division)}</p>
+                                <p class="text-[10px] font-mono-tech text-blue-400 truncate">@${escapeHtml(a.username)} • ${escapeHtml(legalLabel(a) || a.division)}</p>
                             </div>
                         </button>
                         <div class="shrink-0">${actionHtml}</div>
@@ -3730,7 +3735,7 @@
             document.getElementById("active-dm-avatar").outerHTML =
                 renderAvatarHtml(peer, "w-10 h-10", "text-xs").replace('class="', 'id="active-dm-avatar" class="');
             document.getElementById("active-dm-title").textContent = `${peer?.name || "Agente"} (@${peer?.username || "usuario"})`;
-            document.getElementById("active-dm-subtitle").textContent = `${peer?.rank || ""} • ${peer?.division || ""} • Canal Direto`;
+            document.getElementById("active-dm-subtitle").textContent = `${contactLine(peer)} • Canal Direto`;
             document.getElementById("active-dm-actions").classList.remove("hidden");
 
             renderChatTabFriendsList();
@@ -4286,7 +4291,7 @@
                 <div class="flex items-center gap-3.5">
                     ${renderAvatarHtml(p, "w-14 h-14", "text-base")}
                     <div>
-                        <span class="text-[10px] font-mono-tech text-amber-300 uppercase">FICHA DE IDENTIFICAÇÃO FEDERAL</span>
+                        <span class="text-[10px] font-mono-tech text-amber-300 uppercase">${legalLabel(p) ? `ÁREA JUDICIAL • ${legalLabel(p).toUpperCase()}` : "FICHA DE IDENTIFICAÇÃO FEDERAL"}</span>
                         <h3 class="text-lg font-bold text-white">${escapeHtml(p.name)} <span class="font-mono-tech text-blue-400">@${escapeHtml(p.username)}</span></h3>
                         <p class="text-xs font-mono-tech text-slate-400">${escapeHtml(p.rank)} • Divisão: ${escapeHtml(p.division)}</p>
                     </div>
@@ -4825,8 +4830,9 @@
             if (realtimeHubChannel) await sbClient.removeChannel(realtimeHubChannel);
             if (presenceChannel) await sbClient.removeChannel(presenceChannel);
 
-            realtimeHubChannel = sbClient
-                .channel("sentinel-realtime-hub-v6")
+            realtimeHubChannel = sbClient.channel("sentinel-realtime-hub-v6");
+            if (isAgentAccount()) {
+                realtimeHubChannel
                 .on("postgres_changes", { event: "*", schema: "public", table: "dossiers" }, async () => {
                     await loadDossiers();
                 })
@@ -4841,6 +4847,11 @@
                         await loadDossierAttachments(activeDossierId);
                     }
                 })
+                .on("postgres_changes", { event: "*", schema: "public", table: "fbi_arsenal" }, async () => {
+                    await loadArsenalItems();
+                });
+            }
+            realtimeHubChannel
                 .on("postgres_changes", { event: "*", schema: "public", table: "direct_messages" }, async (payload) => {
                     const row = payload.new || payload.old;
                     if (!row || !activeFriendId) return;
@@ -4857,7 +4868,7 @@
                     const row = payload.new;
                     if (row && row.user_id === currentUserProfile.id) {
                         await loadNotifications();
-                        if (row.link_tab === "productivity") await loadProductivityArea();
+                        await onSentinelNotification(row);
                         if (payload.eventType === "INSERT") {
                             showToast(`Notificação: ${row.title}`);
                         }
@@ -4865,9 +4876,6 @@
                 })
                 .on("postgres_changes", { event: "*", schema: "public", table: "site_appearance" }, async () => {
                     await loadAndApplySiteAppearance();
-                })
-                .on("postgres_changes", { event: "*", schema: "public", table: "fbi_arsenal" }, async () => {
-                    await loadArsenalItems();
                 })
                 .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, async (payload) => {
                     await refreshProfilesDirectory(isLeaderOrSuprema());
@@ -4965,9 +4973,14 @@
             applyAccessByAccountType();
 
             // Cidadãos, advogados, promotores e juízes não carregam as ferramentas dos agentes.
+            // Defesa, promotoria e relator carregam também o chat.
             if (!isAgent) {
                 await loadNotifications();
                 await openCustomTab(canUseJudicial() ? "workspace-judicial" : "workspace-citizen-occurrences");
+                if (canUseChat()) {
+                    await loadFriendsAndRequests();
+                    await setupRealtimeSubscriptions();
+                }
                 setDbStatus("SUPABASE: CONECTADO", true);
                 lucide.createIcons();
                 return;
@@ -5235,9 +5248,16 @@ window.handleExternalRegister = async function(e, type) {
 // Mostra no menu somente o que o tipo de conta pode usar.
 function applyAccessByAccountType() {
     const isAg = isAgentAccount();
-    ["nav-dossiers", "nav-occurrences", "nav-fbidocs", "nav-arsenal", "nav-chat", "nav-comms", "nav-productivity"].forEach(id => {
+    ["nav-dossiers", "nav-occurrences", "nav-fbidocs", "nav-arsenal", "nav-productivity"].forEach(id => {
         document.getElementById(id)?.classList.toggle("hidden", !isAg);
     });
+    ["nav-chat", "nav-comms"].forEach(id => document.getElementById(id)?.classList.toggle("hidden", !canUseChat()));
+    resetChatArea();
+    dossierSituations = new Map();
+    const prodBox = document.getElementById("dossier-prod-box");
+    if (prodBox) { prodBox.innerHTML = ""; prodBox.classList.add("hidden"); delete prodBox.dataset.dossier; }
+    document.getElementById("dossier-empty-state")?.classList.remove("hidden");
+    document.getElementById("dossier-active-view")?.classList.add("hidden");
     document.getElementById("nav-judicial")?.classList.toggle("hidden", !canUseJudicial());
     resetJudicialArea(); // não deixa dados da sessão anterior na tela
 }
@@ -5455,11 +5475,13 @@ function injectDedicatedTabsAndPanels() {
                             <option>Inquérito Policial</option><option>Ação Penal</option><option>Medida Cautelar</option>
                             <option>Habeas Corpus</option><option>Ação Cível</option><option>Outro</option>
                         </select>
-                        <div id="jud-new-side-box" class="hidden">
-                            <label class="block text-[10px] font-mono-tech text-slate-400">Você representa
-                                <select id="jud-new-side" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"><option value="DEFESA">Defesa</option><option value="VITIMA">Vítima / Assistência</option></select>
-                            </label>
-                        </div>
+                        <p id="jud-new-own-role" class="text-[11px] font-mono-tech text-blue-300"></p>
+                        <label class="block text-[10px] font-mono-tech text-slate-400">Defesa
+                            <select id="jud-new-defense" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"></select></label>
+                        <label class="block text-[10px] font-mono-tech text-slate-400">Promotoria
+                            <select id="jud-new-prosecution" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"></select></label>
+                        <label class="block text-[10px] font-mono-tech text-slate-400">Relator (Juiz)
+                            <select id="jud-new-judge" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"></select></label>
                         <textarea id="jud-new-summary" rows="3" placeholder="Resumo (visível a todos os participantes)" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"></textarea>
                         <button type="submit" class="w-full accent-btn text-white py-2 rounded-lg text-xs font-mono-tech">REGISTRAR</button>
                     </form>
@@ -5518,12 +5540,21 @@ function injectDedicatedTabsAndPanels() {
                     <h2 class="text-sm font-bold text-white uppercase">Boletins Registrados (Acesso Restrito aos Agentes)</h2>
                     <select id="bo-filter" onchange="renderBoFeed()" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white">
                         <option value="ABERTOS">Em aberto</option>
+                        <option value="DESIGNADOS">Designados a mim</option>
                         <option value="FILA">Aguardando agente</option>
                         <option value="MEUS">Sob minha responsabilidade</option>
                         <option value="TODOS">Todos</option>
                     </select>
                     <button type="button" onclick="loadOccurrencesArea()" class="px-3 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono-tech text-white">ATUALIZAR</button>
                 </div>
+                <details id="bo-rules-box" class="hidden bg-slate-950/90 border border-amber-500/40 rounded-xl p-3">
+                    <summary class="text-xs font-mono-tech text-amber-300 cursor-pointer">DESIGNAÇÃO AUTOMÁTICA POR NATUREZA (COMANDO)</summary>
+                    <div class="space-y-2 pt-2">
+                        <p class="text-[11px] text-slate-400">Quando o texto do campo "Ocorrência" tiver uma das palavras da regra, o boletim é designado ao agente elegível com menos boletins abertos. Ele pode aceitar ou recusar.</p>
+                        <button type="button" onclick="distributeBulletins()" class="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-mono-tech">DISTRIBUIR BOLETINS DA FILA AGORA</button>
+                        <div id="bo-rules-list" class="space-y-2 max-h-[420px] overflow-y-auto pr-1"></div>
+                    </div>
+                </details>
                 <div id="bo-agents-feed" class="space-y-3 max-h-[600px] overflow-y-auto"></div>
             </section>
         </main>
@@ -5583,13 +5614,13 @@ window.loadProductivityArea = async function() {
 
     document.getElementById("prod-live-values-table").innerHTML = prodData.categorias.map(c => `
         <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5">
-            <p class="font-bold text-white truncate">${escapeHtml(c.label)}</p>
+            <p class="font-bold text-white truncate">${escapeHtml(c.label)}${c.chave ? ` <span class="text-[9px] font-mono-tech text-blue-300">AUTOMÁTICO</span>` : ""}</p>
             <p class="font-mono-tech text-[11px] text-amber-300 mt-0.5">${c.rep_points} REP • + ${prodMoney(c.salary_bonus)}</p>
         </div>`).join("") || `<p class="text-slate-500">Nenhuma categoria cadastrada.</p>`;
 
     const sel = document.getElementById("prod-cat-select");
     const chosen = sel.value;
-    sel.innerHTML = prodData.categorias.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join("");
+    sel.innerHTML = prodData.categorias.filter(c => !c.chave).map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join("");
     if (prodData.categorias.some(c => String(c.id) === chosen)) sel.value = chosen;
     renderSelectedItemLiveValue();
 
@@ -5605,7 +5636,8 @@ window.loadProductivityArea = async function() {
             ${a.review_message ? `<p class="text-[11px] text-orange-200 bg-orange-950/40 border border-orange-500/30 rounded p-2 whitespace-pre-line">Aviso do comando: ${escapeHtml(a.review_message)}</p>` : ""}
             <div class="flex gap-2">
                 <button type="button" onclick="openActivityModal('${escapeHtml(a.id)}', false)" class="px-2.5 py-1 rounded bg-slate-800 text-blue-300 text-[10px] font-mono-tech">VER ENVIO</button>
-                ${a.status === "CORRECAO" ? `<button type="button" onclick="startActivityCorrection('${escapeHtml(a.id)}')" class="px-2.5 py-1 rounded bg-orange-600 text-white text-[10px] font-mono-tech">CORRIGIR E REENVIAR</button>` : ""}
+                ${a.dossie_id ? `<button type="button" onclick="openDossierFromArea('${escapeHtml(a.dossie_id)}')" class="px-2.5 py-1 rounded ${a.status === "CORRECAO" ? "bg-orange-600 text-white" : "bg-slate-800 text-amber-300"} text-[10px] font-mono-tech">${a.status === "CORRECAO" ? "CORRIGIR NO DOSSIÊ" : "ABRIR DOSSIÊ"}</button>` : ""}
+                ${a.status === "CORRECAO" && !a.dossie_id ? `<button type="button" onclick="startActivityCorrection('${escapeHtml(a.id)}')" class="px-2.5 py-1 rounded bg-orange-600 text-white text-[10px] font-mono-tech">CORRIGIR E REENVIAR</button>` : ""}
             </div>
         </div>`;
     }).join("") || `<p class="text-xs text-slate-500">Nenhuma atividade registrada ainda.</p>`;
@@ -5659,6 +5691,7 @@ function renderCommandRules() {
         return `
         <div class="flex flex-wrap items-center gap-2 bg-slate-950 p-2 rounded-lg border border-slate-800">
             <input type="text" id="rule-name-${key}" value="${escapeHtml(c?.label || "")}" placeholder="Nova categoria" class="${prodInput} flex-1 min-w-[140px]">
+            ${c?.chave ? `<span class="text-[9px] font-mono-tech text-blue-300">AUTOMÁTICA (${c.chave === "BO" ? "ocorrência concluída" : "dossiê criado"})</span>` : ""}
             <label class="text-[10px] text-slate-400">REP <input type="number" min="0" id="rule-rep-${key}" value="${c?.rep_points ?? 0}" class="${prodInput} w-16"></label>
             <label class="text-[10px] text-slate-400">R$ <input type="number" min="0" step="0.01" id="rule-sal-${key}" value="${c?.salary_bonus ?? 0}" class="${prodInput} w-24"></label>
             <button type="button" onclick="updateCategoryValuesCommand('${key}')" class="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-mono-tech">${c ? "SALVAR" : "ADICIONAR"}</button>
@@ -5694,6 +5727,7 @@ window.openActivityModal = async function(id, reviewing) {
     const list = reviewing ? prodData?.fila : prodData?.minhas;
     const a = (list || []).find(x => String(x.id) === id);
     if (!a) return;
+    if (a.dossie_id) return openDossierActivity(id);
     const st = prodStatus(a.status);
     const own = a.agent_id === currentUserProfile.id;
     const canReview = reviewing && prodData.comando && (!own || prodData.admin);
@@ -5918,7 +5952,9 @@ async function areaRpc(name, params) {
     const { data, error } = await sbClient.rpc(name, params);
     if (error) {
         const missing = /could not find the function|schema cache/i.test(error.message);
-        showToast(missing ? "Banco desatualizado: rode o supabase_judicial.sql no SQL Editor do Supabase." : error.message);
+        const file = /sentinel_(dossie|bo_recusar|bo_concluir|bo_distribuir|bo_salvar|bo_excluir|jud_registrar)/.test(name)
+            ? "supabase_dossies.sql" : "supabase_judicial.sql";
+        showToast(missing ? `Banco desatualizado: rode o ${file} no SQL Editor do Supabase.` : error.message);
         return { ok: false };
     }
     return { ok: true, data };
@@ -5967,29 +6003,46 @@ window.loadOccurrencesArea = async function() {
     const res = await areaRpc("sentinel_bo_listar");
     if (!res.ok) return;
     boData = res.data;
+    if (boData.versao !== 3) showToast("Para designar, recusar e concluir boletins, rode o supabase_dossies.sql no Supabase.");
     renderBoFeed();
+    renderBoRules();
 };
+
+const boPerson = (name, user) => `${name || ""} @${user || "?"}`;
+const boOpen = o => !BO_FINAL.includes(o.status);
+const boMineToAnswer = o => !o.responsavel_id && o.designado_id === currentUserProfile.id && boOpen(o);
+const boFree = o => !o.responsavel_id && !o.designado_id && boOpen(o);
+
+function boOwnerLine(o) {
+    if (o.responsavel_id) return `Responsável: ${boPerson(o.responsavel_nome, o.responsavel_usuario)}`;
+    if (o.designado_id) return `Designado${o.designado_origem === "AUTOMÁTICA" ? " automaticamente" : " pelo comando"} a ${boPerson(o.designado_nome, o.designado_usuario)} • aguardando resposta`;
+    return "Aguardando agente";
+}
 
 window.renderBoFeed = function() {
     if (!boData) return;
     const mode = document.getElementById("bo-filter").value;
     const list = boData.boletins.filter(o =>
         mode === "TODOS" ||
-        (mode === "FILA" && !o.responsavel_id && !BO_FINAL.includes(o.status)) ||
+        (mode === "FILA" && boFree(o)) ||
+        (mode === "DESIGNADOS" && boMineToAnswer(o)) ||
         (mode === "MEUS" && o.responsavel_id === currentUserProfile.id) ||
-        (mode === "ABERTOS" && !BO_FINAL.includes(o.status)));
+        (mode === "ABERTOS" && boOpen(o)))
+        .sort((a, b) => Number(boMineToAnswer(b)) - Number(boMineToAnswer(a)));
 
     document.getElementById("bo-agents-feed").innerHTML = list.map(o => `
-        <div class="bg-slate-950/90 border border-slate-800 rounded-xl p-4 space-y-2">
+        <div class="bg-slate-950/90 border ${boMineToAnswer(o) ? "border-amber-400" : "border-slate-800"} rounded-xl p-4 space-y-2">
+            ${boMineToAnswer(o) ? `<p class="text-[11px] font-mono-tech font-bold text-amber-300">DESIGNADO A VOCÊ: ACEITE OU RECUSE</p>` : ""}
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono-tech">
                 <span class="text-amber-300 font-bold">${escapeHtml(o.protocol_number)} • ${escapeHtml(o.status)}</span>
                 <span class="${o.is_anonymous ? "text-amber-300" : "text-emerald-300"}">${escapeHtml(boReporter(o))}</span>
             </div>
             <p class="text-sm font-bold text-white">Ocorrência: ${escapeHtml(o.incident_type)}</p>
             <p class="text-xs font-mono-tech text-slate-300">Local: ${escapeHtml(o.incident_location)}</p>
-            <p class="text-[11px] font-mono-tech text-blue-300">Responsável: ${o.responsavel_id ? escapeHtml(`${o.responsavel_nome || ""} @${o.responsavel_usuario || "?"}`) : "aguardando agente"} • ${o.movimentos.length} lançamento(s)</p>
-            <div class="flex gap-2">
-                ${!o.responsavel_id && !BO_FINAL.includes(o.status) ? `<button type="button" onclick="acceptBulletin('${escapeHtml(o.id)}')" class="${BTN} bg-emerald-600">ACEITAR BOLETIM</button>` : ""}
+            <p class="text-[11px] font-mono-tech text-blue-300">${escapeHtml(boOwnerLine(o))} • ${o.movimentos.length} lançamento(s)</p>
+            <div class="flex flex-wrap gap-2">
+                ${boMineToAnswer(o) || boFree(o) ? `<button type="button" onclick="acceptBulletin('${escapeHtml(o.id)}')" class="${BTN} bg-emerald-600">ACEITAR BOLETIM</button>` : ""}
+                ${boMineToAnswer(o) ? `<button type="button" onclick="openBulletin('${escapeHtml(o.id)}')" class="${BTN} bg-red-700">RECUSAR</button>` : ""}
                 <button type="button" onclick="openBulletin('${escapeHtml(o.id)}')" class="${BTN} bg-blue-600">ABRIR</button>
             </div>
         </div>`).join("") || `<p class="text-xs font-mono-tech text-slate-500">Nenhum boletim neste filtro.</p>`;
@@ -6011,9 +6064,13 @@ window.openBulletin = function(id) {
     const o = boData?.boletins.find(x => String(x.id) === id);
     if (!o) return;
     const key = escapeHtml(o.id);
-    const canMove = boData.comando || o.responsavel_id === currentUserProfile.id;
+    const mine = o.responsavel_id === currentUserProfile.id;
+    const canMove = boData.comando || mine;
     const link = /^https?:\/\//i.test(o.community_profile_url || "") ? o.community_profile_url : null;
     const forwarded = o.movimentos.some(m => m.tipo === "ENCAMINHAMENTO");
+    const concluded = o.status === "CONCLUÍDO";
+    const canReport = mine && o.status !== "ARQUIVADO" && !(concluded && o.dossie_id);
+    const statusList = o.responsavel_id ? ["ACEITO", "EM ANDAMENTO", "AGUARDANDO DILIGÊNCIA", "ARQUIVADO"] : ["ARQUIVADO"];
 
     openSentinelModal(`
         <p class="text-xs font-mono-tech text-amber-300">${escapeHtml(o.protocol_number)} • ${escapeHtml(o.status)}</p>
@@ -6022,13 +6079,19 @@ window.openBulletin = function(id) {
         ${link ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer" class="text-xs text-blue-400 underline">Perfil na comunidade</a>` : ""}
         <p class="text-sm text-slate-200 whitespace-pre-line break-words bg-slate-950 border border-slate-800 rounded-lg p-3">${escapeHtml(o.narrative)}</p>
         ${boAttachments(o).map(f => fileSlot(f.path, f.name)).join("")}
-        <p class="text-xs font-mono-tech text-slate-400">Responsável: ${o.responsavel_id ? escapeHtml(`${o.responsavel_nome || ""} @${o.responsavel_usuario || "?"}`) : "aguardando agente"}</p>
-        ${!o.responsavel_id && !BO_FINAL.includes(o.status) ? `<button type="button" onclick="acceptBulletin('${key}')" class="${BTN} bg-emerald-600">ACEITAR BOLETIM</button>` : ""}
+        <p class="text-xs font-mono-tech text-slate-400">${escapeHtml(boOwnerLine(o))}</p>
+        ${boMineToAnswer(o) || boFree(o) ? `<button type="button" onclick="acceptBulletin('${key}')" class="${BTN} bg-emerald-600">ACEITAR BOLETIM</button>` : ""}
+        ${boMineToAnswer(o) ? `
+            <div class="space-y-2 border border-red-700/50 rounded-lg p-2">
+                <textarea id="bo-refuse-reason" rows="2" placeholder="Motivo da recusa (obrigatório)" class="${SEL}"></textarea>
+                <button type="button" onclick="refuseBulletin('${key}')" class="${BTN} bg-red-700">RECUSAR BOLETIM</button>
+            </div>` : ""}
+        ${o.dossie_id && (mine || boData.comando) ? `<button type="button" onclick="openDossierFromArea('${escapeHtml(o.dossie_id)}')" class="${BTN} bg-amber-600">ABRIR DOSSIÊ DO RELATÓRIO</button>` : ""}
 
         <h4 class="text-xs font-mono-tech text-amber-300 uppercase">Histórico</h4>
         <div class="space-y-2">${o.movimentos.map(m => `
             <div class="border-l-2 border-blue-500/50 pl-3">
-                <p class="text-[10px] font-mono-tech text-slate-500">${escapeHtml(m.tipo)} • @${escapeHtml(m.autor_usuario || "?")} • ${escapeHtml(prodDate(m.created_at))}${m.status ? ` • ${escapeHtml(m.status)}` : ""}</p>
+                <p class="text-[10px] font-mono-tech text-slate-500">${escapeHtml(m.tipo)} • ${m.autor_id === null ? "Sistema" : `@${escapeHtml(m.autor_usuario || "?")}`} • ${escapeHtml(prodDate(m.created_at))}${m.status ? ` • ${escapeHtml(m.status)}` : ""}</p>
                 <p class="text-xs text-slate-200 whitespace-pre-line break-words">${escapeHtml(m.texto)}</p>
             </div>`).join("") || `<p class="text-xs text-slate-500">Sem lançamentos.</p>`}</div>
 
@@ -6036,14 +6099,22 @@ window.openBulletin = function(id) {
         <div class="space-y-2 border-t border-slate-800 pt-3">
             <div class="grid grid-cols-2 gap-2">
                 <select id="bo-mov-type" class="${SEL}">${options(same(["DESPACHO", "ANDAMENTO", "RESPOSTA", "DILIGÊNCIA"]))}</select>
-                <select id="bo-mov-status" class="${SEL}">${options([["", "Manter status atual"], ...same(["ACEITO", "EM ANDAMENTO", "AGUARDANDO DILIGÊNCIA", "CONCLUÍDO", "ARQUIVADO"])])}</select>
+                <select id="bo-mov-status" class="${SEL}">${options([["", "Manter status atual"], ...same(statusList)])}</select>
             </div>
-            <textarea id="bo-mov-text" rows="4" placeholder="Texto do despacho, andamento ou resposta" class="${SEL}"></textarea>
+            <textarea id="bo-mov-text" rows="3" placeholder="Texto do despacho, andamento ou resposta" class="${SEL}"></textarea>
             <button type="button" onclick="addBulletinEntry('${key}')" class="${BTN} bg-blue-600">LANÇAR NO BOLETIM</button>
-            ${o.responsavel_id ? `<button type="button" onclick="assignBulletin('${key}', null)" class="${BTN} bg-slate-700">DEVOLVER À FILA</button>` : ""}
-            ${boData.comando ? `
-                <div class="flex gap-2"><select id="bo-assign" class="${SEL}">${options(boData.agentes.map(a => [a.id, `${a.nome} @${a.usuario}`]), o.responsavel_id)}</select>
-                <button type="button" onclick="assignBulletin('${key}', document.getElementById('bo-assign').value)" class="${BTN} bg-amber-600">ATRIBUIR</button></div>` : ""}
+            ${o.responsavel_id || o.designado_id ? `<button type="button" onclick="assignBulletin('${key}', null)" class="${BTN} bg-slate-700">DEVOLVER À FILA</button>` : ""}
+            ${boData.comando && boOpen(o) ? `
+                <div class="flex gap-2"><select id="bo-assign" class="${SEL}">${options(boData.agentes.map(a => [a.id, `${a.nome} @${a.usuario} • ${a.divisao || ""}`]), o.responsavel_id || o.designado_id)}</select>
+                <button type="button" onclick="assignBulletin('${key}', document.getElementById('bo-assign').value)" class="${BTN} bg-amber-600">DESIGNAR</button></div>` : ""}
+            ${canReport ? `
+                <div class="space-y-2 border border-emerald-600/50 rounded-lg p-2">
+                    <p class="text-xs font-mono-tech text-emerald-300">RELATÓRIO FINAL (CONCLUI A OCORRÊNCIA)</p>
+                    <input id="bo-report-title" value="${escapeHtml(`Relatório ${o.protocol_number} — ${o.incident_type}`)}" class="${SEL}">
+                    <textarea id="bo-report-text" rows="6" placeholder="O que foi apurado, providências e resultado" class="${SEL}"></textarea>
+                    <button type="button" onclick="concludeBulletin('${key}', this)" class="${BTN} bg-emerald-600">CONCLUIR E ENVIAR AOS DOSSIÊS</button>
+                    <p class="text-[10px] text-slate-400">Depois de concluir, você pode anexar arquivos no dossiê.</p>
+                </div>` : ""}
             ${forwarded ? "" : `
                 <details class="bg-slate-950 border border-slate-800 rounded-lg p-2">
                     <summary class="text-xs text-amber-300 cursor-pointer font-mono-tech">ENCAMINHAR AO JUDICIÁRIO</summary>
@@ -6070,7 +6141,7 @@ window.addBulletinEntry = async function(id) {
 
 window.assignBulletin = async function(id, agentId) {
     const res = await areaRpc("sentinel_bo_atribuir", { p_id: id, p_agente: agentId });
-    if (res.ok) await afterBulletinChange(id, agentId ? "Boletim atribuído." : "Boletim devolvido à fila.");
+    if (res.ok) await afterBulletinChange(id, !agentId ? "Boletim devolvido à fila." : agentId === currentUserProfile.id ? "Você assumiu o boletim." : "Boletim designado. Aguardando o aceite do agente.");
 };
 
 window.forwardBulletin = async function(id) {
@@ -6089,10 +6160,37 @@ window.forwardBulletin = async function(id) {
 // ----------------------------------------------------------------------------
 var JUD_CLASSES = ["Inquérito Policial", "Ação Penal", "Medida Cautelar", "Habeas Corpus", "Ação Cível", "Outro"];
 const JUD_STATUS = ["EM TRAMITAÇÃO", "AGUARDANDO AUDIÊNCIA", "CONCLUSO PARA DECISÃO", "SENTENCIADO", "ENCERRADO", "ARQUIVADO"];
-const JUD_ROLE = { JUIZ: "Juiz", PROMOTOR: "Promotor", ADVOGADO: "Advogado", AGENTE: "Agente" };
+const JUD_ROLE = { JUIZ: "Relator (Juiz)", PROMOTOR: "Promotoria", ADVOGADO: "Defesa", AGENTE: "Agente" };
 const JUD_SIDE = { JUIZO: "Juízo", ACUSACAO: "Acusação", DEFESA: "Defesa", VITIMA: "Vítima / Assistência", INVESTIGACAO: "Investigação" };
-const JUD_VIS = { TODOS: "Todas as partes do processo", PARTE: "Somente a minha parte", JUIZO: "Somente o juiz e eu" };
-const JUD_SIDES_LAWYER = [["DEFESA", "Defesa"], ["VITIMA", "Vítima / Assistência"]];
+const JUD_VIS = { TODOS: "Todas as partes do processo", PARTE: "Somente a minha parte", JUIZO: "Somente o relator e eu" };
+// funções que se escolhem em um processo -> tipo de conta
+const JUD_FUNCTIONS = [["lawyer", "Defesa"], ["prosecutor", "Promotoria"], ["judge", "Relator (Juiz)"], ["agent", "Agente envolvido"]];
+const JUD_NEW_FIELDS = [["jud-new-defense", "lawyer"], ["jud-new-prosecution", "prosecutor"], ["jud-new-judge", "judge"]];
+
+function peopleOptions(type, skip = []) {
+    const list = (judPanel?.pessoas || []).filter(x => x.conta === type && !skip.includes(x.id));
+    return options([["", list.length ? "Escolher depois" : "Ninguém cadastrado ainda"],
+        ...list.map(x => [x.id, `${x.nome} @${x.usuario}`])]);
+}
+
+function fillNewCaseSelects() {
+    JUD_NEW_FIELDS.forEach(([id, type]) => {
+        const el = document.getElementById(id);
+        const chosen = el.value;
+        el.innerHTML = peopleOptions(type, [currentUserProfile.id]);
+        if (Array.from(el.options).some(o => o.value === chosen)) el.value = chosen;
+    });
+    const own = JUD_FUNCTIONS.find(([type]) => type === judPanel.conta)?.[1];
+    document.getElementById("jud-new-own-role").textContent = own ? `Você entra no processo como: ${own}.` : "";
+}
+
+window.fillJudicialPeople = function() {
+    const type = document.getElementById("jud-add-role").value;
+    const taken = judCase.participantes.map(x => x.usuario_id);
+    document.getElementById("jud-add-user").innerHTML = peopleOptions(type, taken)
+        .replace("Escolher depois", "Escolha a pessoa...");
+};
+
 let judPanel = null;
 let judCase = null;
 let judEditingPiece = null;
@@ -6102,7 +6200,8 @@ const canUseJudicial = () => Boolean(currentUserProfile && !currentUserProfile.b
 
 function resetJudicialArea() {
     judPanel = judCase = judEditingPiece = boData = null;
-    ["jud-list", "jud-detail", "activity-modal-body", "bo-agents-feed"].forEach(id => {
+    document.getElementById("bo-rules-box")?.classList.add("hidden");
+    ["jud-list", "jud-detail", "activity-modal-body", "bo-agents-feed", "bo-rules-list"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.innerHTML = "";
     });
@@ -6115,7 +6214,7 @@ window.loadJudicialArea = async function() {
     const res = await areaRpc("sentinel_jud_painel");
     if (!res.ok) return;
     judPanel = res.data;
-    document.getElementById("jud-new-side-box").classList.toggle("hidden", judPanel.conta !== "lawyer");
+    fillNewCaseSelects();
     document.getElementById("jud-command-note").classList.toggle("hidden", !judPanel.comando);
     renderJudicialList();
     if (judCase) {
@@ -6143,12 +6242,14 @@ window.createJudicialCase = async function(e) {
     const btn = form.querySelector("button[type=submit]");
     btn.disabled = true;
     try {
-        const res = await areaRpc("sentinel_jud_criar", {
+        const [defense, prosecution, judge] = JUD_NEW_FIELDS.map(([id]) => document.getElementById(id).value || null);
+        const res = await areaRpc("sentinel_jud_registrar", {
             p_titulo: document.getElementById("jud-new-title").value.trim(),
             p_classe: document.getElementById("jud-new-class").value,
             p_resumo: document.getElementById("jud-new-summary").value.trim(),
-            p_lado: document.getElementById("jud-new-side").value,
-            p_bo: null
+            p_defesa: defense,
+            p_promotoria: prosecution,
+            p_relator: judge
         });
         if (!res.ok) return;
         form.reset();
@@ -6180,7 +6281,6 @@ window.openJudicialCase = async function(id) {
 
 function renderJudicialCase() {
     const { processo: p, boletim: bo, participantes, pecas, eu } = judCase;
-    const outside = (judPanel?.pessoas || []).filter(x => !participantes.some(y => y.usuario_id === x.id));
     const editing = pecas.find(d => d.id === judEditingPiece);
     const card = "bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2";
     const head = "text-xs font-mono-tech text-amber-300 uppercase";
@@ -6190,7 +6290,7 @@ function renderJudicialCase() {
         <div class="space-y-1">
             <p class="text-xs font-mono-tech text-amber-300">${escapeHtml(p.numero)} • ${escapeHtml(p.status)}</p>
             <h2 class="text-lg font-bold text-white">${escapeHtml(p.titulo)}</h2>
-            <p class="text-[11px] font-mono-tech text-slate-400">${escapeHtml(p.classe)} • ${eu.papel ? `Você atua como ${JUD_ROLE[eu.papel]} (${JUD_SIDE[eu.lado]})` : "Consulta do comando: somente leitura"}</p>
+            <p class="text-[11px] font-mono-tech text-slate-400">${escapeHtml(p.classe)} • ${eu.papel ? `Você atua como ${JUD_ROLE[eu.papel]}` : "Consulta do comando: somente leitura"}</p>
             <p class="text-sm text-slate-300 whitespace-pre-line break-words">${escapeHtml(p.resumo)}</p>
         </div>
         ${bo ? `<details class="${card}"><summary class="${head} cursor-pointer">Boletim de origem ${escapeHtml(bo.protocolo)}</summary>
@@ -6206,13 +6306,13 @@ function renderJudicialCase() {
             <h3 class="${head}">Partes e envolvidos</h3>
             ${participantes.map(x => `
                 <div class="flex items-center justify-between gap-2 text-xs">
-                    <span class="text-slate-200">${escapeHtml(x.nome || "")} <span class="text-blue-400 font-mono-tech">@${escapeHtml(x.usuario || "?")}</span> — ${JUD_ROLE[x.papel]} (${JUD_SIDE[x.lado]})</span>
+                    <span class="text-slate-200">${escapeHtml(x.nome || "")} <span class="text-blue-400 font-mono-tech">@${escapeHtml(x.usuario || "?")}</span> — ${JUD_ROLE[x.papel]}${x.lado === "VITIMA" ? " (Vítima / Assistência)" : ""}</span>
                     ${eu.gerencia && x.usuario_id !== p.criado_por ? `<button type="button" onclick="setJudicialParticipant('${escapeHtml(x.usuario_id)}', true)" class="text-[10px] font-mono-tech text-red-400">REMOVER</button>` : ""}
                 </div>`).join("")}
             ${eu.gerencia ? `
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-800">
-                    <select id="jud-add-user" class="${SEL}">${options([["", "Escolha a pessoa..."], ...outside.map(x => [x.id, `${x.nome} @${x.usuario} (${accountTypeLabel(x.conta)})`])])}</select>
-                    <select id="jud-add-side" class="${SEL}" title="Vale apenas para advogados">${options(JUD_SIDES_LAWYER.map(([v, l]) => [v, `Se advogado: ${l}`]))}</select>
+                    <select id="jud-add-role" onchange="fillJudicialPeople()" class="${SEL}">${options(JUD_FUNCTIONS)}</select>
+                    <select id="jud-add-user" class="${SEL}"></select>
                     <button type="button" onclick="setJudicialParticipant(document.getElementById('jud-add-user').value, false)" class="${BTN} bg-emerald-600">INCLUIR</button>
                 </div>` : ""}
         </div>
@@ -6223,7 +6323,7 @@ function renderJudicialCase() {
                 <div class="${card}">
                     <p class="text-[10px] font-mono-tech text-slate-500">${escapeHtml(d.tipo)} • ${escapeHtml(d.autor_nome || "")} @${escapeHtml(d.autor_usuario || "?")} (${JUD_ROLE[d.autor_papel]}) • ${escapeHtml(prodDate(d.created_at))}${d.updated_at ? ` • editada em ${escapeHtml(prodDate(d.updated_at))}` : ""}</p>
                     <p class="text-sm font-bold text-white">${escapeHtml(d.titulo)}</p>
-                    <p class="text-[10px] font-mono-tech ${d.visibilidade === "TODOS" ? "text-emerald-400" : "text-orange-300"}">Visível para: ${d.visibilidade === "TODOS" ? "todas as partes" : d.visibilidade === "PARTE" ? `parte ${JUD_SIDE[d.autor_lado]}` : "autor e juiz"} (e comando)</p>
+                    <p class="text-[10px] font-mono-tech ${d.visibilidade === "TODOS" ? "text-emerald-400" : "text-orange-300"}">Visível para: ${d.visibilidade === "TODOS" ? "todas as partes" : d.visibilidade === "PARTE" ? `parte ${JUD_SIDE[d.autor_lado]}` : "autor e relator"} (e comando)</p>
                     <p class="text-xs text-slate-200 whitespace-pre-line break-words">${escapeHtml(d.conteudo)}</p>
                     ${d.anexo_path ? fileSlot(d.anexo_path, d.anexo_nome) : ""}
                     ${d.pode_editar ? `<button type="button" onclick="editJudicialPiece('${escapeHtml(d.id)}')" class="${BTN} bg-slate-700">EDITAR</button>` : ""}
@@ -6245,6 +6345,7 @@ function renderJudicialCase() {
                 ${editing ? `<button type="button" onclick="editJudicialPiece(null)" class="${BTN} bg-slate-700">CANCELAR</button>` : ""}
             </form>` : ""}
     `;
+    if (eu.gerencia) fillJudicialPeople();
     loadSignedFiles(detail);
 }
 
@@ -6272,7 +6373,7 @@ window.setJudicialParticipant = async function(userId, remove) {
     const res = await areaRpc("sentinel_jud_participante", {
         p_id: judCase.processo.id,
         p_usuario: userId,
-        p_lado: remove ? null : document.getElementById("jud-add-side").value,
+        p_lado: remove ? null : "DEFESA",
         p_remover: remove
     });
     if (!res.ok) return;
@@ -6319,6 +6420,327 @@ window.saveJudicialPiece = async function(e) {
         btn.disabled = false;
     }
 };
+
+// ----------------------------------------------------------------------------
+// 8. CHAT: AGENTES + DEFESA, PROMOTORIA E RELATOR
+// ----------------------------------------------------------------------------
+const LEGAL_LABEL = { lawyer: "Defesa", prosecutor: "Promotoria", judge: "Relator (Juiz)" };
+
+function legalLabel(p) {
+    return p && !p.is_creator ? (LEGAL_LABEL[p.account_type] || null) : null;
+}
+
+function canUseChat() {
+    return Boolean(currentUserProfile && !currentUserProfile.banned &&
+        (isAgentAccount() || legalLabel(currentUserProfile)));
+}
+
+// Agente fala com agentes e com o jurídico; o jurídico fala com os agentes.
+function canBeContact(p) {
+    if (!p || p.banned || p.id === currentUserProfile.id) return false;
+    return isAgentAccount() ? (isAgentAccount(p) || Boolean(legalLabel(p))) : isAgentAccount(p);
+}
+
+const contactLine = p => legalLabel(p) || [p?.rank, p?.division].filter(Boolean).join(" • ");
+
+// Limpa a tela de conversa para nada passar de uma conta para outra no mesmo navegador.
+function resetChatArea() {
+    activeFriendId = null;
+    friendshipsCache = [];
+    pendingDmFile = null;
+    signedChatUrlCache.clear();
+    ["friends-chat-list", "chat-tab-friends-list", "incoming-friend-requests", "all-agents-friend-directory"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = "";
+    });
+    ["search-agents-input", "chat-friend-filter", "dm-message-input", "dm-attachment-input"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+    });
+    document.getElementById("dm-selected-file-bar")?.classList.add("hidden");
+    document.getElementById("active-dm-actions")?.classList.add("hidden");
+    const feed = document.getElementById("dm-messages-feed");
+    if (feed) feed.innerHTML = `<p class="text-xs font-mono-tech text-slate-500 text-center py-14">Selecione um amigo à esquerda para iniciar ou visualizar sua conversa.</p>`;
+    const title = document.getElementById("active-dm-title");
+    if (title) title.textContent = "Clique em um amigo para abrir a conversa";
+    const sub = document.getElementById("active-dm-subtitle");
+    if (sub) sub.textContent = "As imagens enviadas aparecem diretamente na conversa • Clique para ampliar";
+    const avatar = document.getElementById("active-dm-avatar");
+    if (avatar) avatar.innerHTML = "";
+}
+
+// ----------------------------------------------------------------------------
+// 9. RELATÓRIOS (DOSSIÊS) NA PRODUTIVIDADE
+// ----------------------------------------------------------------------------
+const DOS_STATUS = {
+    PENDENTE:       { label: "AGUARDANDO CONFERÊNCIA",  css: "text-amber-300" },
+    VISTO_APROVADO: { label: "VISTO ✓",                 css: "text-emerald-400" },
+    CORRECAO:       { label: "DEVOLVIDO P/ CORREÇÃO",   css: "text-orange-400" },
+    RECUSADA:       { label: "INVÁLIDO",                css: "text-red-400" }
+};
+const ORIGEM_LABEL = { BO: "OCORRÊNCIA CONCLUÍDA", DOSSIE: "DOSSIÊ" };
+let dossierSituations = new Map();
+
+async function loadDossierSituations() {
+    const { data, error } = await sbClient.rpc("sentinel_dossies_situacao");
+    dossierSituations = new Map((!error && Array.isArray(data) ? data : []).map(x => [String(x.dossie_id), x]));
+}
+
+// Só aparece para o autor e para o comando (o banco não envia aos demais).
+function dossierBadge(id) {
+    const s = dossierSituations.get(String(id));
+    if (!s) return "";
+    const st = DOS_STATUS[s.status] || { label: s.status, css: "text-slate-400" };
+    const value = s.status === "RECUSADA" ? "" : ` • ${s.status === "VISTO_APROVADO" ? "" : "vale "}${s.rep ?? 0} REP | ${prodMoney(s.valor)}`;
+    return `<p class="text-[10px] font-mono-tech mt-1 ${st.css}">${st.label}${value}</p>`;
+}
+
+// Painel de conferência, usado dentro do dossiê ("dos") e na janela da Produtividade ("mod").
+function reviewPanel(d, prefix) {
+    const id = escapeHtml(d.dossie.id);
+    const e = d.entrada;
+    const st = e ? (DOS_STATUS[e.status] || { label: e.status, css: "text-slate-400" }) : null;
+    const rep = e ? (e.status === "VISTO_APROVADO" ? e.rep_awarded : e.categoria_rep) : d.previsto?.rep;
+    const value = e ? (e.status === "VISTO_APROVADO" ? e.bonus_awarded : e.categoria_valor) : d.previsto?.valor;
+    const valueText = !e ? `Se marcado como visto: ${rep ?? 0} REP | ${prodMoney(value)}`
+        : e.status === "VISTO_APROVADO" ? `Recebido: ${rep ?? 0} REP | ${prodMoney(value)}`
+        : e.status === "RECUSADA" ? "Não soma REP nem valor."
+        : `Vale ${rep ?? 0} REP | ${prodMoney(value)} quando for marcado como visto`;
+
+    return `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-[11px] font-mono-tech uppercase text-amber-400 font-bold">Produtividade${e?.origem ? ` • ${ORIGEM_LABEL[e.origem] || ""}` : ""}</h3>
+            <span class="text-[10px] font-mono-tech ${st ? st.css : "text-slate-500"}">${st ? st.label : "AINDA FORA DA PRODUTIVIDADE"}</span>
+        </div>
+        <p class="text-xs font-mono-tech text-blue-300">${valueText}</p>
+        ${e?.avaliador ? `<p class="text-[10px] font-mono-tech text-slate-500">Conferido por ${escapeHtml(e.avaliador)} • ${escapeHtml(prodDate(e.reviewed_at))}</p>` : ""}
+        ${e?.review_message ? `<p class="text-xs text-orange-200 bg-orange-950/40 border border-orange-500/30 rounded p-2 whitespace-pre-line break-words">Aviso do comando: ${escapeHtml(e.review_message)}</p>` : ""}
+
+        ${d.autor && e?.status === "CORRECAO" && prefix === "dos" ? `
+            <div class="space-y-2 border border-orange-500/40 rounded-lg p-2">
+                <p class="text-[11px] font-mono-tech text-orange-300">Corrija o relatório e reenvie:</p>
+                <input id="dos-fix-title" value="${escapeHtml(d.dossie.title)}" class="${SEL}">
+                <textarea id="dos-fix-text" rows="8" class="${SEL}">${escapeHtml(d.dossie.summary)}</textarea>
+                <button type="button" onclick="dossierResubmit('${id}')" class="${BTN} bg-orange-600">REENVIAR PARA CONFERÊNCIA</button>
+            </div>` : ""}
+        ${d.autor && e?.status === "CORRECAO" && prefix === "mod" ? `<button type="button" onclick="openDossierFromArea('${id}')" class="${BTN} bg-orange-600">CORRIGIR NO DOSSIÊ</button>` : ""}
+
+        ${d.pode_avaliar ? `
+            <textarea id="${prefix}-review-msg" rows="2" placeholder="Mensagem ao autor (obrigatória para pedir correção)" class="${SEL}"></textarea>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button type="button" onclick="dossierReview('${id}', 'VISTO_APROVADO', '${prefix}')" class="${BTN} bg-emerald-600">MARCAR COMO VISTO</button>
+                <button type="button" onclick="dossierReview('${id}', 'CORRECAO', '${prefix}')" class="${BTN} bg-orange-600">PEDIR CORREÇÃO</button>
+                <button type="button" onclick="dossierReview('${id}', 'RECUSADA', '${prefix}')" class="${BTN} bg-red-700">MARCAR INVÁLIDO</button>
+            </div>` : (d.comando && d.autor ? `<p class="text-xs text-amber-300">Este relatório é seu: outro líder ou a Admin Suprema precisa conferir.</p>` : "")}
+
+        <div class="space-y-2 border-t border-slate-800 pt-2">
+            <p class="text-[11px] font-mono-tech uppercase text-slate-400">Comentários (autor e comando)</p>
+            ${d.comentarios.map(c => `
+                <div class="border-l-2 border-amber-500/50 pl-2">
+                    <p class="text-[10px] font-mono-tech text-slate-500">${escapeHtml(c.autor_nome || "")} @${escapeHtml(c.autor_usuario || "?")} • ${escapeHtml(prodDate(c.created_at))}</p>
+                    <p class="text-xs text-slate-200 whitespace-pre-line break-words">${escapeHtml(c.texto)}</p>
+                </div>`).join("") || `<p class="text-[11px] text-slate-500">Nenhum comentário.</p>`}
+            <div class="flex gap-2">
+                <input id="${prefix}-comment" placeholder="Escrever comentário" class="${SEL}">
+                <button type="button" onclick="dossierComment('${id}', '${prefix}')" class="${BTN} bg-blue-600">COMENTAR</button>
+            </div>
+        </div>`;
+}
+
+const DOS_DRAFTS = ["dos-review-msg", "dos-comment", "dos-fix-title", "dos-fix-text"];
+
+async function renderDossierProdBox(dossierId) {
+    const box = document.getElementById("dossier-prod-box");
+    if (!box) return;
+    const sameDossier = box.dataset.dossier === String(dossierId);
+    if (!sameDossier) { box.classList.add("hidden"); box.innerHTML = ""; }
+    box.dataset.dossier = String(dossierId);
+
+    const { data, error } = await sbClient.rpc("sentinel_dossie_detalhe", { p_id: String(dossierId) });
+    if (box.dataset.dossier !== String(dossierId)) return;
+    if (error || !data?.permitido) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+
+    // não apaga o que está sendo digitado quando a tela se atualiza sozinha
+    const drafts = DOS_DRAFTS.map(i => [i, document.getElementById(i)?.value]).filter(([, v]) => v !== undefined);
+    box.innerHTML = reviewPanel(data, "dos");
+    drafts.forEach(([i, v]) => { const el = document.getElementById(i); if (el && v !== "") el.value = v; });
+    box.classList.remove("hidden");
+}
+
+function clearDraft(...ids) {
+    ids.forEach(i => { const el = document.getElementById(i); if (el) el.value = ""; });
+}
+
+window.dossierReview = async function(id, decision, prefix) {
+    const message = document.getElementById(`${prefix}-review-msg`).value.trim();
+    if (decision === "CORRECAO" && !message) { showToast("Escreva o que precisa ser corrigido."); return; }
+    const res = await areaRpc("sentinel_dossie_avaliar", { p_id: id, p_decisao: decision, p_mensagem: message || null });
+    if (!res.ok) return;
+    clearDraft(`${prefix}-review-msg`);
+    if (prefix === "mod") { closeActivityModal(); await loadProductivityArea(); }
+    else await loadDossiers();
+    showToast(decision === "VISTO_APROVADO" ? "Relatório visto: REP e valor somados ao autor."
+        : decision === "CORRECAO" ? "Relatório devolvido para correção." : "Relatório marcado como inválido.");
+};
+
+window.dossierComment = async function(id, prefix) {
+    const text = document.getElementById(`${prefix}-comment`).value.trim();
+    if (!text) { showToast("Escreva o comentário."); return; }
+    const res = await areaRpc("sentinel_dossie_comentar", { p_id: id, p_texto: text });
+    if (!res.ok) return;
+    clearDraft(`${prefix}-comment`);
+    if (prefix === "mod") {
+        const draft = document.getElementById("mod-review-msg")?.value;
+        await openDossierActivity(document.getElementById("activity-modal").dataset.activity);
+        if (draft && document.getElementById("mod-review-msg")) document.getElementById("mod-review-msg").value = draft;
+    } else await renderDossierProdBox(id);
+    showToast("Comentário registrado.");
+};
+
+window.dossierResubmit = async function(id) {
+    const res = await areaRpc("sentinel_dossie_reenviar", {
+        p_id: id,
+        p_titulo: document.getElementById("dos-fix-title").value.trim(),
+        p_texto: document.getElementById("dos-fix-text").value.trim()
+    });
+    if (!res.ok) return;
+    clearDraft(...DOS_DRAFTS);
+    await loadDossiers();
+    showToast("Relatório reenviado para conferência.");
+};
+
+window.openDossierFromArea = async function(id) {
+    closeActivityModal();
+    await switchWorkspaceTab("dossiers");
+    await openDossier(id);
+    document.getElementById("dossier-detail-panel")?.scrollIntoView({ behavior: "smooth" });
+};
+
+// Janela da Produtividade para lançamentos que vieram de um dossiê
+async function openDossierActivity(activityId) {
+    const a = [...(prodData?.fila || []), ...(prodData?.minhas || [])].find(x => String(x.id) === activityId);
+    if (!a) return;
+    const res = await areaRpc("sentinel_dossie_detalhe", { p_id: a.dossie_id });
+    if (!res.ok) return;
+    const d = res.data;
+    if (!d?.permitido) { showToast("O dossiê deste lançamento não está mais disponível."); return; }
+    openSentinelModal(`
+        <div>
+            <p class="text-[10px] font-mono-tech text-amber-300">${ORIGEM_LABEL[a.origem] || "DOSSIÊ"}</p>
+            <h3 class="text-base font-bold text-white">${escapeHtml(d.dossie.title)}</h3>
+            <p class="text-xs text-slate-400">Autor: <strong class="text-white">${escapeHtml(a.membro_nome || "Membro")}</strong> @${escapeHtml(a.membro_usuario || "?")} • ${escapeHtml(prodDate(a.created_at))}</p>
+        </div>
+        <p class="text-sm text-slate-200 whitespace-pre-line break-words bg-slate-950 border border-slate-800 rounded-lg p-3">${escapeHtml(d.dossie.summary || "")}</p>
+        ${d.anexos.map(f => `<button type="button" data-path="${escapeHtml(f.storage_path)}" data-name="${escapeHtml(f.file_name)}"
+            onclick="downloadStorageFile(DOSSIER_BUCKET, this.dataset.path, this.dataset.name)" class="block text-xs text-blue-400 underline text-left break-all">Abrir anexo: ${escapeHtml(f.file_name)}</button>`).join("")}
+        <button type="button" onclick="openDossierFromArea('${escapeHtml(d.dossie.id)}')" class="${BTN} bg-slate-700">ABRIR NA ÁREA DE DOSSIÊS</button>
+        <div class="space-y-2 border-t border-slate-800 pt-3">${reviewPanel(d, "mod")}</div>
+    `);
+    document.getElementById("activity-modal").dataset.activity = activityId;
+}
+
+// ----------------------------------------------------------------------------
+// 10. BOLETINS: RECUSA, RELATÓRIO FINAL E REGRAS DE DESIGNAÇÃO
+// ----------------------------------------------------------------------------
+window.refuseBulletin = async function(id) {
+    const reason = document.getElementById("bo-refuse-reason").value.trim();
+    if (!reason) { showToast("Informe o motivo da recusa."); return; }
+    const res = await areaRpc("sentinel_bo_recusar", { p_id: id, p_motivo: reason });
+    if (!res.ok) return;
+    closeActivityModal();
+    await loadOccurrencesArea();
+    showToast("Boletim recusado. O comando foi avisado.");
+};
+
+window.concludeBulletin = async function(id, button) {
+    const title = document.getElementById("bo-report-title").value.trim();
+    const text = document.getElementById("bo-report-text").value.trim();
+    if (!title || !text) { showToast("Preencha o título e o relatório."); return; }
+    button.disabled = true;
+    const res = await areaRpc("sentinel_bo_concluir", { p_id: id, p_titulo: title, p_relatorio: text });
+    if (!res.ok) { button.disabled = false; return; }
+    await loadOccurrencesArea();
+    await openDossierFromArea(res.data);
+    showToast("Ocorrência concluída: relatório salvo nos Dossiês e enviado para conferência.");
+};
+
+function renderBoRules() {
+    const box = document.getElementById("bo-rules-box");
+    if (!box) return;
+    const show = Boolean(boData?.comando);
+    box.classList.toggle("hidden", !show);
+    const body = document.getElementById("bo-rules-list");
+    if (!show) { body.innerHTML = ""; return; }
+
+    const card = r => {
+        const k = r ? escapeHtml(r.id) : "nova";
+        const chosen = r?.agentes || [];
+        return `
+        <div class="bg-slate-900/70 border border-slate-800 rounded-lg p-2 space-y-2">
+            <input id="rg-name-${k}" value="${escapeHtml(r?.nome || "")}" placeholder="${r ? "Nome da regra" : "Nova regra: nome (ex.: Trânsito)"}" class="${SEL}">
+            <label class="block text-[10px] font-mono-tech text-slate-400">Palavras da natureza da ocorrência (separadas por vírgula)
+                <textarea id="rg-words-${k}" rows="2" placeholder="furto, roubo" class="${SEL}">${escapeHtml(r?.palavras || "")}</textarea></label>
+            <label class="block text-[10px] font-mono-tech text-slate-400">Divisão que atende
+                <select id="rg-div-${k}" class="${SEL}">${options([["", "Qualquer divisão"], ...same(Array.from(new Set([...AVAILABLE_DIVISIONS, r?.divisao].filter(Boolean))))], r?.divisao || "")}</select></label>
+            <details class="text-[11px] text-slate-300">
+                <summary class="cursor-pointer font-mono-tech text-blue-300">Agentes específicos (${chosen.length || "nenhum: usa a divisão"})</summary>
+                <div class="max-h-32 overflow-y-auto pt-1 space-y-1">${boData.agentes.map(a => `
+                    <label class="flex items-center gap-2"><input type="checkbox" data-rule="${k}" value="${escapeHtml(a.id)}" ${chosen.includes(a.id) ? "checked" : ""}>
+                    ${escapeHtml(a.nome || "")} @${escapeHtml(a.usuario || "?")} • ${escapeHtml(a.divisao || "")}</label>`).join("")}</div>
+            </details>
+            <div class="flex flex-wrap items-center gap-2">
+                <label class="flex items-center gap-1 text-[11px] text-slate-300"><input type="checkbox" id="rg-on-${k}" ${!r || r.ativo ? "checked" : ""}> Ativa</label>
+                <button type="button" onclick="saveBoRule('${k}')" class="${BTN} bg-emerald-600">${r ? "SALVAR" : "ADICIONAR REGRA"}</button>
+                ${r ? `<button type="button" onclick="deleteBoRule('${k}')" class="${BTN} bg-red-800">EXCLUIR</button>` : ""}
+            </div>
+        </div>`;
+    };
+    body.innerHTML = (boData.regras || []).map(card).join("") + card(null);
+}
+
+window.saveBoRule = async function(key) {
+    const res = await areaRpc("sentinel_bo_salvar_regra", {
+        p_id: key === "nova" ? null : key,
+        p_nome: document.getElementById(`rg-name-${key}`).value.trim(),
+        p_palavras: document.getElementById(`rg-words-${key}`).value.trim(),
+        p_divisao: document.getElementById(`rg-div-${key}`).value || null,
+        p_agentes: Array.from(document.querySelectorAll(`input[data-rule="${key}"]:checked`)).map(x => x.value),
+        p_ativo: document.getElementById(`rg-on-${key}`).checked
+    });
+    if (!res.ok) return;
+    await loadOccurrencesArea();
+    showToast("Regra salva.");
+};
+
+window.deleteBoRule = async function(id) {
+    if (!confirm("Excluir esta regra de designação?")) return;
+    const res = await areaRpc("sentinel_bo_excluir_regra", { p_id: id });
+    if (!res.ok) return;
+    await loadOccurrencesArea();
+    showToast("Regra excluída.");
+};
+
+window.distributeBulletins = async function() {
+    const res = await areaRpc("sentinel_bo_distribuir");
+    if (!res.ok) return;
+    await loadOccurrencesArea();
+    showToast(res.data ? `${res.data} boletim(ns) designado(s).` : "Nenhum boletim da fila combina com as regras e agentes disponíveis.");
+};
+
+// Atualiza a tela aberta quando chega um aviso
+async function onSentinelNotification(row) {
+    if (!isAgentAccount()) {
+        if (row.link_tab === "judicial" && isPanelOpen("workspace-judicial")) await loadJudicialArea();
+        return;
+    }
+    if (row.link_tab === "productivity" || row.link_tab === "dossiers") {
+        if (isPanelOpen("workspace-productivity")) await loadProductivityArea();
+        if (isPanelOpen("workspace-dossiers")) await loadDossiers();
+    }
+    if (row.link_tab === "bo" && isPanelOpen("workspace-citizen-occurrences")) await loadOccurrencesArea();
+}
+
+const isPanelOpen = id => document.getElementById(id)?.classList.contains("hidden") === false;
 
 initSentinelSystem();
     </script>
